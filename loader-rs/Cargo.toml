@@ -1,0 +1,25 @@
+[package]
+name = "stellaria-loader"
+version = "1.0.0"
+edition = "2021"
+description = "Stellaria Auto-Updating Bootstrapper / Loader"
+
+[build-dependencies]
+winres = "0.1"
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+hex = "0.4"
+dirs = "6"
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+wry = "0.58"
+winit = "0.30"

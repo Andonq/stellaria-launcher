@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["launcher-rs", "backend-rs"]
+members = ["launcher-rs", "backend-rs", "loader-rs"]
 
 [profile.release]
 lto = true

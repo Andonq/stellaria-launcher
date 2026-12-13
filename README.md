@@ -1,34 +1,27 @@
 # Stellaria Launcher
 
 Единый лаунчер Minecraft и серверная платформа для друзей (**100% Rust + TypeScript**, движок 3D-персонажа `mine3d`, 0% Python):
+- **Автообновляемый лоадер `StellariaLoader.exe`**: игроки скачивают один файл — он сам проверяет обновления на GitHub Releases, сверяет SHA-256, докачивает свежий `StellariaLauncher.exe` и запускает его.
 - **Сборки в один клик**: загрузка сборок (ZIP, `.mrpack`, CurseForge `.zip`, Modrinth API или отдельные моды/конфиги) через веб-админку — друзья просто нажимают **«Играть»**.
 - **Инкрементальная синхронизация**: обновляются только изменившиеся моды и конфиги (по SHA-256), а сохранения (`saves/`), настройки (`options.txt`) и скриншоты игроков никогда не затираются.
 - **Авто-Java и загрузчики**: лаунчер сам скачивает нужную Java (8 / 17 / 21 от Adoptium Temurin), Minecraft и Fabric / Forge / NeoForge / Vanilla.
-- **Свои аккаунты и 3D-скины**: регистрация по инвайт-кодам, каталог скинов/плащей, импорт по нику Mojang/Ely.by и загрузка PNG с 3D-рендером персонажа (включая объёмный внешний слой, контактную тень и автоанимации) и `authlib-injector` (Yggdrasil API).
-- **Встроенная локальная игра без VPN**:
-  1. **Туннель Stellaria** через WebSocket-реле сервера (`backend-rs`) + автообнаружение LAN-порта и мультикаст в «Сетевую игру» для любых версий Minecraft.
-  2. **Авто-инъекция `e4mc` / `World Host`** с Modrinth для поддерживаемых сборок.
+- **Авторизация Ely.by и 3D-скины**: вход и регистрация через Ely.by (с автозагрузкой скина, плаща и `slim`-модели в 3D-сцену и `authlib-injector`) или локальные аккаунты Stellaria.
+- **Встроенная локальная игра без VPN**: WebSocket-реле сервера (`backend-rs`) + автообнаружение LAN-порта для любых версий Minecraft.
 
 ---
 
-## Быстрый старт (локальный тест на ПК)
+## Скачать для игроков
 
-1. **Запустите сервер**:
-   Откройте [`start_server.bat`](start_server.bat) (соберёт и запустит Rust-сервер `stellaria-backend.exe`).
-   Веб-админка откроется по адресу: `http://127.0.0.1:8765/admin`
-   - Логин по умолчанию: `admin`
-   - Пароль по умолчанию: `stellaria`
-   - Стартовый инвайт-код для друзей: `STELLARIA-START`
+Скачайте **`StellariaLoader.exe`** со страницы [GitHub Releases](https://github.com/Andonq/stellaria-launcher/releases/latest):  
+https://github.com/Andonq/stellaria-launcher/releases/latest/download/StellariaLoader.exe
 
-2. **Добавьте сборку в веб-админке**:
-   - Нажмите **«+ Создать сборку»** (или привяжите напрямую с Modrinth / CurseForge).
-   - Откройте **«Файлы и моды»** → загрузите `.zip` / `.mrpack` или добавьте `.jar` файлы.
+Лоадер уже настроен на публичный сервер **`http://34.118.26.53:8765`** и автоматически установит актуальную версию лаунчера в `%APPDATA%\Stellaria\bin\`.
 
-3. **Запустите лаунчер**:
-   Откройте [`start_launcher.bat`](start_launcher.bat) — при локальном адресе сервера он сам автозапустит `stellaria-backend.exe` и откроет окно лаунчера.
-   - Зарегистрируйте игровой аккаунт с инвайт-кодом `STELLARIA-START` (или войдите).
-   - Нажмите **«Мой скин»** (или кликните по 3D-персонажу в лобби) для выбора скина и плаща.
-   - Выберите сборку и нажмите **«Играть»**.
+---
+
+## Развёртывание сервера на VPS
+
+Готовая инструкция в 1 команду описана в [`deploy/VPS_DEPLOY.md`](deploy/VPS_DEPLOY.md).
 
 ---
 
@@ -42,15 +35,4 @@ cargo test --workspace
 cargo build --release --workspace
 ```
 
-Или запустите [`build_exe.bat`](build_exe.bat) — готовый дистрибутив появится в `dist\`.
-
----
-
-## Перенос сервера на VPS
-
-1. Соберите `stellaria-backend` для Linux/Windows (`cargo build --release -p stellaria-backend`) и скопируйте бинарник вместе с папкой `backend-rs/admin_ui/` на VPS.
-2. Запустите сервер с вашим доменом или внешним IP:
-   ```bash
-   STELLARIA_PUBLIC_URL=http://ВАШ_IP_ИЛИ_ДОМЕН:8765 ./stellaria-backend
-   ```
-3. В настройках лаунчера (или в веб-админке → Настройки) укажите этот URL.
+Или запустите [`build_exe.bat`](build_exe.bat) — готовые `StellariaLoader.exe`, `StellariaLauncher.exe` и `StellariaServer.exe` появятся в `dist\`.

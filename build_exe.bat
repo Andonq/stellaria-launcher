@@ -14,9 +14,10 @@ echo Building Rust workspace (Release)...
 cargo build --release --workspace
 if errorlevel 1 goto fail
 if not exist "%~dp0dist" mkdir "%~dp0dist"
+copy /Y "%~dp0target\release\stellaria-loader.exe" "%~dp0dist\StellariaLoader.exe" >nul
 copy /Y "%~dp0target\release\stellaria-launcher.exe" "%~dp0dist\StellariaLauncher.exe" >nul
 copy /Y "%~dp0target\release\stellaria-backend.exe" "%~dp0dist\StellariaServer.exe" >nul
-echo Done! Single-file builds in dist\StellariaLauncher.exe and dist\StellariaServer.exe
+echo Done! Single-file builds in dist\StellariaLoader.exe, dist\StellariaLauncher.exe and dist\StellariaServer.exe
 pause
 exit /b 0
 :fail
