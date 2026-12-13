@@ -72,8 +72,20 @@ fn run_checked(cmd: &mut Command, command_desc: &str) -> Result<()> {
     hide_window(cmd);
     let output = cmd.output()?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let details = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
         return Err(Error::Process {
             command: command_desc.to_string(),
+            details: if details.is_empty() {
+                format!(" (exit code: {:?})", output.status.code())
+            } else {
+                format!(": {details}")
+            },
         });
     }
     Ok(())

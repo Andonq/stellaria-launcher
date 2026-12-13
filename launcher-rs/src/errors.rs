@@ -40,8 +40,8 @@ pub enum Error {
     Api { message: String, status_code: u16 },
 
     /// Программа-инсталлятор завершилась с ошибкой (аналог `CalledProcessError`).
-    #[error("Command failed: {command}")]
-    Process { command: String },
+    #[error("Command failed: {command}{details}")]
+    Process { command: String, details: String },
 
     /// Ошибка загрузки файла (используется [`crate::mc_engine`]).
     #[error("Download error: {0}")]
