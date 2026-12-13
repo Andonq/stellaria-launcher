@@ -6,11 +6,14 @@ import type { AuthMode } from "../types/api";
 
 export function AuthScreen(): React.ReactElement {
   const authenticated = useLauncherStore((s) => s.authenticated);
-  const bootstrapped = useLauncherStore((s) => s.bootstrapped);
+  const authModalOpen = useLauncherStore((s) => s.authModalOpen);
+  const elyLoginBusy = useLauncherStore((s) => s.elyLoginBusy);
   const defaultServerUrl = useLauncherStore(
     (s) => s.snapshot?.server_url || "http://127.0.0.1:8765"
   );
   const setAuthSuccess = useLauncherStore((s) => s.setAuthSuccess);
+  const setAuthModalOpen = useLauncherStore((s) => s.setAuthModalOpen);
+  const startElyLogin = useLauncherStore((s) => s.startElyLogin);
 
   const [mode, setMode] = useState<AuthMode>("login");
   const [username, setUsername] = useState("");
@@ -24,7 +27,7 @@ export function AuthScreen(): React.ReactElement {
     setServerUrl(defaultServerUrl);
   }, [defaultServerUrl]);
 
-  const showOverlay = bootstrapped && !authenticated;
+  const showOverlay = authModalOpen && !authenticated;
   const isReg = mode === "register";
 
   const handleSubmit = async (e: FormEvent) => {
@@ -53,7 +56,18 @@ export function AuthScreen(): React.ReactElement {
   return (
     <div id="auth-overlay" className={showOverlay ? "auth-overlay" : "auth-overlay hidden"}>
       <div className="lg2-wrap">
-        <div className="auth-card lg2-card px-box">
+        <div className="auth-card lg2-card px-box" style={{ position: "relative" }}>
+          <button
+            type="button"
+            id="auth-close-btn"
+            className="mc-btn mc-btn-dark btn-xs"
+            style={{ position: "absolute", top: 14, right: 14 }}
+            onClick={() => setAuthModalOpen(false)}
+            aria-label="Закрыть окно входа"
+          >
+            ✕
+          </button>
+
           <div className="auth-brand-row">
             <span className="brand-badge-lg" aria-hidden="true">
               <img
@@ -66,9 +80,21 @@ export function AuthScreen(): React.ReactElement {
             </span>
             <div>
               <h1 className="brand-wordmark">STELLARIA</h1>
-              <p className="meta-text">Сборки друзей · 3D-скины · Орбитальный LAN</p>
+              <p className="meta-text">Ely.by OAuth 2.0 · Сборки друзей · Орбитальный LAN</p>
             </div>
           </div>
+
+          <button
+            type="button"
+            id="modal-ely-login-btn"
+            className="mc-btn mc-btn-emerald btn-full"
+            style={{ marginBottom: "12px" }}
+            disabled={elyLoginBusy}
+            onClick={() => void startElyLogin()}
+          >
+            <PxIcon name="sparkles" size={16} />
+            {elyLoginBusy ? "Ожидание ответа от Ely.by..." : "Войти через Ely.by (OAuth 2.0)"}
+          </button>
 
           <div className="auth-tabs">
             <button

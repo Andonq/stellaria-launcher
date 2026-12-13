@@ -26,6 +26,9 @@ export function SettingsScreen(): React.ReactElement {
   const [serverUrl, setServerUrl] = useState("");
   const [autoLan, setAutoLan] = useState(false);
   const [lanBroadcast, setLanBroadcast] = useState(true);
+  const [elyClientId, setElyClientId] = useState("");
+  const [elyClientSecret, setElyClientSecret] = useState("");
+  const [elyRedirectUri, setElyRedirectUri] = useState("");
 
   useEffect(() => {
     if (!snapshot) return;
@@ -35,6 +38,11 @@ export function SettingsScreen(): React.ReactElement {
     setServerUrl(snapshot.server_url || "");
     setAutoLan(!!snapshot.auto_lan_share);
     setLanBroadcast(snapshot.lan_broadcast !== false);
+    setElyClientId(snapshot.ely_client_id || "");
+    setElyClientSecret("");
+    setElyRedirectUri(
+      snapshot.ely_redirect_uri || "http://127.0.0.1:18765/api/auth/ely/callback"
+    );
   }, [snapshot]);
 
   const ratio = Math.max(0, Math.min(1, (ramMb - 1024) / (16384 - 1024)));
@@ -42,14 +50,20 @@ export function SettingsScreen(): React.ReactElement {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void saveSettings({
+    const payload: Parameters<typeof saveSettings>[0] = {
       ram_mb: ramMb,
       server_url: serverUrl.trim(),
       auto_lan_share: autoLan,
       lan_broadcast: lanBroadcast,
       jvm_args: jvmArgs.trim(),
       java_override: javaOverride.trim(),
-    });
+      ely_client_id: elyClientId.trim(),
+      ely_redirect_uri: elyRedirectUri.trim(),
+    };
+    if (elyClientSecret.trim()) {
+      payload.ely_client_secret = elyClientSecret.trim();
+    }
+    void saveSettings(payload);
   };
 
   return (
@@ -225,6 +239,66 @@ export function SettingsScreen(): React.ReactElement {
             />
             <span>Показывать миры друзей в «Сетевой игре (LAN)» Minecraft</span>
           </label>
+
+          <div className="block-box stack" style={{ gap: "10px" }}>
+            <div className="row-between">
+              <strong>Ely.by OAuth 2.0</strong>
+              <span className={snapshot?.ely_configured ? "badge cyan" : "badge gold"}>
+                {snapshot?.ely_configured ? "Настроен" : "Нужны ключи"}
+              </span>
+            </div>
+
+            <label className="field">
+              <span>ELY_CLIENT_ID</span>
+              <input
+                type="text"
+                id="set-ely-client-id"
+                className="mc-input"
+                placeholder="YOUR_ELY_BY_CLIENT_ID"
+                value={elyClientId}
+                onChange={(e) => setElyClientId(e.target.value)}
+              />
+            </label>
+
+            <label className="field">
+              <span>ELY_CLIENT_SECRET</span>
+              <input
+                type="password"
+                id="set-ely-client-secret"
+                className="mc-input"
+                placeholder={
+                  snapshot?.ely_has_secret
+                    ? "Сохранён (оставьте пустым, чтобы не менять)"
+                    : "YOUR_ELY_BY_CLIENT_SECRET"
+                }
+                value={elyClientSecret}
+                onChange={(e) => setElyClientSecret(e.target.value)}
+              />
+            </label>
+
+            <label className="field">
+              <span>Redirect URI (укажите в кабинете Ely.by)</span>
+              <div className="inline-field">
+                <input
+                  type="url"
+                  id="set-ely-redirect-uri"
+                  className="mc-input"
+                  value={elyRedirectUri}
+                  onChange={(e) => setElyRedirectUri(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="mc-btn mc-btn-dark btn-xs"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(elyRedirectUri);
+                    showToast("Redirect URI скопирован");
+                  }}
+                >
+                  Копировать
+                </button>
+              </div>
+            </label>
+          </div>
 
           <div className="block-box row-between">
             <div className="meta-text" style={{ minWidth: 0, overflowWrap: "anywhere" }}>

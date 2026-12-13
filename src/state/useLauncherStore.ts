@@ -3,8 +3,9 @@ import { api } from "../lib/api";
 import type {
   ActiveView,
   AuthSession,
-  CapePreset,
   CharacterPose,
+  ElyOAuthStartResponse,
+  ElyTextures,
   GuestRoomState,
   HostRoomState,
   LanRoom,
@@ -14,14 +15,8 @@ import type {
   ModpackSummary,
   ModpacksMode,
   NewsItem,
-  NicknameLookupResult,
-  PendingPreview,
-  SkinCategory,
-  SkinModel,
-  SkinPreset,
   SystemInfo,
   UserProfile,
-  WardrobeTab,
 } from "../types/api";
 
 const POSE_ORDER: CharacterPose[] = ["idle", "hero", "walk", "wave"];
@@ -36,11 +31,16 @@ export const POSE_LABELS: Record<CharacterPose, string> = {
 interface LauncherStoreState {
   bootstrapped: boolean;
   authenticated: boolean;
+  elyAuthenticated: boolean;
+  elyLoginBusy: boolean;
+  elySkinUrl: string | null;
+  elyCapeUrl: string | null;
+  elySlim: boolean;
+  authModalOpen: boolean;
+
   activeView: ActiveView;
   activeTileId: string;
   modpacksMode: ModpacksMode;
-  wardrobeTab: WardrobeTab;
-  skinCategory: SkinCategory;
 
   consoleOpen: boolean;
   newsModalItem: NewsItem | null;
@@ -56,17 +56,10 @@ interface LauncherStoreState {
 
   rooms: LanRoom[];
   news: NewsItem[];
-  catalogSkins: SkinPreset[];
-  catalogCapes: CapePreset[];
-  pendingPreview: PendingPreview | null;
-  previewSkinUrl: string | null;
-  previewCapeUrl: string | null;
-  previewSlim: boolean | null;
   wardrobeYaw: number;
   lobbyYaw: number;
   pose: CharacterPose;
 
-  nickLookupResult: NicknameLookupResult | null;
   systemInfo: SystemInfo | null;
   serverStatusText: string;
   skinSeen: boolean;
@@ -77,10 +70,9 @@ interface LauncherStoreState {
   setConsoleOpen: (open: boolean) => void;
   openNewsModal: (item: NewsItem) => void;
   closeNewsModal: () => void;
+  setAuthModalOpen: (open: boolean) => void;
 
   setModpacksMode: (mode: ModpacksMode) => void;
-  setWardrobeTab: (tab: WardrobeTab) => void;
-  setSkinCategory: (cat: SkinCategory) => void;
 
   setPose: (pose: CharacterPose) => void;
   cyclePose: () => void;
@@ -89,6 +81,9 @@ interface LauncherStoreState {
   bootstrapApp: () => Promise<void>;
   logout: () => Promise<void>;
   setAuthSuccess: () => Promise<void>;
+  startElyLogin: () => Promise<void>;
+  loadElyTextures: (username: string) => Promise<void>;
+  refreshElySkin: () => Promise<void>;
 
   loadModpacks: () => Promise<void>;
   selectPack: (packId: string) => void;
@@ -98,22 +93,6 @@ interface LauncherStoreState {
   stopGame: () => Promise<void>;
   openPackFolder: (slug: string) => Promise<void>;
   clearConsoleLogs: () => void;
-
-  ensureCatalogLoaded: () => Promise<void>;
-  previewCatalogSkin: (presetId: string) => void;
-  applyCatalogSkin: (presetId: string) => Promise<void>;
-  previewCatalogCape: (capeId: string) => void;
-  applyCatalogCape: (capeId: string) => Promise<void>;
-  previewBase64Skin: (res: NicknameLookupResult) => void;
-  applyBase64Skin: (res: NicknameLookupResult) => Promise<void>;
-  applyPendingPreview: () => Promise<void>;
-  cancelPendingPreview: () => void;
-  uploadSkinFile: (file: File, model: SkinModel) => Promise<void>;
-  uploadCapeFile: (file: File) => Promise<void>;
-  resetSkin: () => Promise<void>;
-  removeCape: () => Promise<void>;
-  setSkinModelLocal: (model: SkinModel) => void;
-  setNickLookupResult: (res: NicknameLookupResult | null) => void;
 
   loadRooms: () => Promise<void>;
   startHosting: (opts: { name: string; port: number; packId: string }) => Promise<void>;
@@ -130,6 +109,9 @@ interface LauncherStoreState {
     lan_broadcast: boolean;
     jvm_args: string;
     java_override: string;
+    ely_client_id?: string;
+    ely_client_secret?: string;
+    ely_redirect_uri?: string;
   }) => Promise<void>;
   testServer: (serverUrl: string) => Promise<void>;
   openDataDir: () => Promise<void>;
@@ -171,11 +153,16 @@ export function getSelectedPackFromState(state: {
 export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   bootstrapped: false,
   authenticated: false,
+  elyAuthenticated: false,
+  elyLoginBusy: false,
+  elySkinUrl: null,
+  elyCapeUrl: null,
+  elySlim: false,
+  authModalOpen: false,
+
   activeView: "lobby",
   activeTileId: "tile-modpacks",
   modpacksMode: "library",
-  wardrobeTab: "skins",
-  skinCategory: "all",
 
   consoleOpen: false,
   newsModalItem: null,
@@ -191,19 +178,12 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   rooms: [],
   news: [],
-  catalogSkins: [],
-  catalogCapes: [],
-  pendingPreview: null,
-  previewSkinUrl: null,
-  previewCapeUrl: null,
-  previewSlim: null,
-  wardrobeYaw: -0.38,
-  lobbyYaw: -0.44,
+  wardrobeYaw: 0.35,
+  lobbyYaw: 0.35,
   pose: "idle",
 
-  nickLookupResult: null,
   systemInfo: null,
-  serverStatusText: "Аккаунт Stellaria",
+  serverStatusText: "Гость · Steve",
   skinSeen: readSkinSeen(),
 
   showToast: (msg: string) => {
@@ -244,27 +224,23 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     set({ newsModalItem: null });
   },
 
+  setAuthModalOpen: (open) => {
+    set({ authModalOpen: open });
+  },
+
   setModpacksMode: (mode) => {
     set({ modpacksMode: mode });
-  },
-
-  setWardrobeTab: (tab) => {
-    set({ wardrobeTab: tab });
-  },
-
-  setSkinCategory: (cat) => {
-    set({ skinCategory: cat });
   },
 
   setPose: (pose) => {
     const yawPatch =
       pose === "idle"
-        ? { lobbyYaw: -0.44, wardrobeYaw: -0.38 }
+        ? { lobbyYaw: 0.35, wardrobeYaw: 0.35 }
         : pose === "hero"
           ? { lobbyYaw: 0.46, wardrobeYaw: 0.46 }
           : pose === "walk"
-            ? { lobbyYaw: -0.38, wardrobeYaw: -0.38 }
-            : { lobbyYaw: -0.32, wardrobeYaw: -0.32 };
+            ? { lobbyYaw: -0.35, wardrobeYaw: -0.35 }
+            : { lobbyYaw: 0.28, wardrobeYaw: 0.28 };
     set({ pose, ...yawPatch });
   },
 
@@ -277,7 +253,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   toggleWardrobeBack: () => {
     const cur = Math.abs(get().wardrobeYaw);
-    set({ wardrobeYaw: cur > 1.6 ? -0.38 : Math.PI - 0.35 });
+    set({ wardrobeYaw: cur > 1.6 ? 0.35 : Math.PI - 0.35 });
   },
 
   markSkinSeen: () => {
@@ -287,50 +263,141 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     set({ skinSeen: true });
   },
 
+  loadElyTextures: async (username) => {
+    const clean = username.trim();
+    if (!clean) {
+      set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
+      return;
+    }
+    try {
+      const tex = await api<ElyTextures>(
+        `/api/ely/textures/${encodeURIComponent(clean)}`
+      );
+      set({
+        elySkinUrl: tex.skinUrl ?? null,
+        elyCapeUrl: tex.capeUrl ?? null,
+        elySlim: !!tex.slim,
+      });
+    } catch {
+      set({
+        elySkinUrl: null,
+        elyCapeUrl: null,
+        elySlim: false,
+      });
+    }
+  },
+
   bootstrapApp: async () => {
     const snap = await api<LauncherSnapshot>("/api/state");
     if (!snap.auth || !snap.auth.access_token || !snap.auth.user) {
       set({
         snapshot: snap,
         authenticated: false,
+        elyAuthenticated: false,
+        elySkinUrl: null,
+        elyCapeUrl: null,
+        elySlim: false,
         bootstrapped: true,
+        serverStatusText: "Вход не выполнен",
       });
+      await Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
       return;
     }
 
+    let isEly = snap.auth.provider === "ely";
     try {
-      const me = await api<{ user: UserProfile }>("/api/auth/me");
+      const me = await api<{ provider?: string; user: UserProfile }>("/api/auth/me");
       snap.auth.user = me.user;
+      if (me.provider) {
+        snap.auth.provider = me.provider;
+      }
+      isEly = (me.provider || snap.auth.provider) === "ely";
     } catch {
       set({
         snapshot: snap,
         authenticated: false,
+        elyAuthenticated: false,
+        elySkinUrl: null,
+        elyCapeUrl: null,
+        elySlim: false,
         bootstrapped: true,
+        serverStatusText: "Требуется вход",
       });
+      await Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
       return;
     }
 
     set({
       snapshot: snap,
       authenticated: true,
+      elyAuthenticated: isEly,
       bootstrapped: true,
+      serverStatusText: isEly ? "Аккаунт Ely.by" : "Аккаунт Stellaria",
     });
 
-    await Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
+    await Promise.all([
+      get().loadModpacks(),
+      get().loadRooms(),
+      get().loadNews(),
+      isEly && snap.auth.user?.username
+        ? get().loadElyTextures(snap.auth.user.username)
+        : Promise.resolve(),
+    ]);
   },
 
   setAuthSuccess: async () => {
+    set({ authModalOpen: false, elyLoginBusy: false });
     await get().bootstrapApp();
+  },
+
+  startElyLogin: async () => {
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<ElyOAuthStartResponse>("/api/auth/ely/start", {
+        method: "POST",
+        json: { open_browser: true },
+      });
+      if (res.auth_url) {
+        get().showToast("Завершите вход в Ely.by в открывшемся окне браузера");
+      }
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(msg);
+      if (msg.includes("ELY_CLIENT") || msg.includes("Настройте")) {
+        set({ authModalOpen: false });
+        get().setActiveView("settings", "tile-settings");
+      }
+    }
+  },
+
+  refreshElySkin: async () => {
+    const user = get().snapshot?.auth?.user;
+    if (!get().elyAuthenticated || !user?.username) return;
+    await get().loadElyTextures(user.username);
+    get().showToast("Скин и плащ обновлены с Ely.by");
   },
 
   logout: async () => {
     await api("/api/auth/logout", { method: "POST" });
+    const snap = get().snapshot;
     set({
+      snapshot: snap ? { ...snap, auth: {} } : null,
       authenticated: false,
+      elyAuthenticated: false,
+      elyLoginBusy: false,
+      elySkinUrl: null,
+      elyCapeUrl: null,
+      elySlim: false,
+      lobbyYaw: 0.35,
+      wardrobeYaw: 0.35,
+      pose: "idle",
       activeView: "lobby",
       consoleOpen: false,
       newsModalItem: null,
+      serverStatusText: "Вход не выполнен",
     });
+    get().showToast("Вы вышли из аккаунта · Персонаж сброшен к Steve");
   },
 
   loadModpacks: async () => {
@@ -344,7 +411,11 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       set({
         modpacks: packs,
         selectedPackId: selId,
-        serverStatusText: "Аккаунт Stellaria",
+        serverStatusText: get().elyAuthenticated
+          ? "Аккаунт Ely.by"
+          : get().authenticated
+            ? "Аккаунт Stellaria"
+            : "Вход не выполнен",
       });
     } catch {
       set({ serverStatusText: "Сервер оффлайн" });
@@ -432,264 +503,6 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     const snap = get().snapshot;
     if (!snap) return;
     set({ snapshot: { ...snap, logs: [] } });
-  },
-
-  ensureCatalogLoaded: async () => {
-    if (!get().catalogSkins.length) {
-      const res = await api<{ skins: SkinPreset[] }>("/api/catalog/skins");
-      set({ catalogSkins: res.skins || [] });
-    }
-    if (!get().catalogCapes.length) {
-      const res = await api<{ capes: CapePreset[] }>("/api/catalog/capes");
-      set({ catalogCapes: res.capes || [] });
-    }
-  },
-
-  previewCatalogSkin: (presetId) => {
-    const s = get().catalogSkins.find((x) => x.id === presetId);
-    if (!s) return;
-    set({
-      previewSkinUrl: s.preview_url,
-      previewSlim: s.model === "slim",
-      wardrobeYaw: -0.38,
-      pendingPreview: {
-        type: "preset-skin",
-        id: presetId,
-        model: s.model,
-        label: s.name,
-      },
-    });
-  },
-
-  applyCatalogSkin: async (presetId) => {
-    try {
-      const res = await api<{ user: UserProfile }>("/api/skins/apply-preset", {
-        method: "POST",
-        json: { preset_id: presetId },
-      });
-      const snap = get().snapshot;
-      if (snap) {
-        set({
-          snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-          pendingPreview: null,
-          previewSkinUrl: null,
-          previewCapeUrl: null,
-          previewSlim: null,
-        });
-      }
-      get().showToast("Скин установлен!");
-    } catch (err) {
-      get().showToast(
-        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  },
-
-  previewCatalogCape: (capeId) => {
-    const c = get().catalogCapes.find((x) => x.id === capeId);
-    if (!c) return;
-    set({
-      previewCapeUrl: c.preview_url,
-      wardrobeYaw: Math.PI - 0.35,
-      pendingPreview: {
-        type: "preset-cape",
-        id: capeId,
-        label: c.name,
-      },
-    });
-  },
-
-  applyCatalogCape: async (capeId) => {
-    try {
-      const res = await api<{ user: UserProfile }>("/api/capes/apply-preset", {
-        method: "POST",
-        json: { cape_id: capeId },
-      });
-      const snap = get().snapshot;
-      if (snap) {
-        set({
-          snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-          pendingPreview: null,
-          previewSkinUrl: null,
-          previewCapeUrl: null,
-          previewSlim: null,
-        });
-      }
-      get().showToast("Плащ установлен!");
-    } catch (err) {
-      get().showToast(
-        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  },
-
-  previewBase64Skin: (d) => {
-    set({
-      previewSkinUrl: `data:image/png;base64,${d.skin_b64}`,
-      previewCapeUrl: d.cape_b64
-        ? `data:image/png;base64,${d.cape_b64}`
-        : null,
-      previewSlim: d.model === "slim",
-      wardrobeYaw: -0.38,
-      pendingPreview: {
-        type: "base64-skin",
-        label: d.username,
-      },
-    });
-  },
-
-  applyBase64Skin: async (d) => {
-    try {
-      const res = await api<{ user: UserProfile }>("/api/skins/apply-base64", {
-        method: "POST",
-        json: {
-          skin_b64: d.skin_b64,
-          model: d.model,
-          cape_b64: d.cape_b64 || "",
-        },
-      });
-      const snap = get().snapshot;
-      if (snap) {
-        set({
-          snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-          pendingPreview: null,
-          previewSkinUrl: null,
-          previewCapeUrl: null,
-          previewSlim: null,
-        });
-      }
-      get().showToast(`Скин ${d.username} установлен!`);
-    } catch (err) {
-      get().showToast(
-        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  },
-
-  applyPendingPreview: async () => {
-    const p = get().pendingPreview;
-    if (!p) return;
-    if (p.type === "preset-skin" && p.id) {
-      await get().applyCatalogSkin(p.id);
-    } else if (p.type === "preset-cape" && p.id) {
-      await get().applyCatalogCape(p.id);
-    } else if (p.type === "base64-skin" && get().nickLookupResult) {
-      await get().applyBase64Skin(get().nickLookupResult!);
-    }
-  },
-
-  cancelPendingPreview: () => {
-    set({
-      pendingPreview: null,
-      previewSkinUrl: null,
-      previewCapeUrl: null,
-      previewSlim: null,
-    });
-  },
-
-  uploadSkinFile: async (file, model) => {
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("model", model);
-    try {
-      const res = await api<{ user: UserProfile }>("/api/skins/upload", {
-        method: "POST",
-        body: fd,
-      });
-      const snap = get().snapshot;
-      if (snap) {
-        set({
-          snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-          pendingPreview: null,
-          previewSkinUrl: null,
-          previewCapeUrl: null,
-          previewSlim: null,
-        });
-      }
-      get().showToast("Скин загружен и применён!");
-    } catch (err) {
-      get().showToast(
-        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  },
-
-  uploadCapeFile: async (file) => {
-    const fd = new FormData();
-    fd.append("file", file);
-    try {
-      const res = await api<{ user: UserProfile }>("/api/capes/upload", {
-        method: "POST",
-        body: fd,
-      });
-      const snap = get().snapshot;
-      if (snap) {
-        set({
-          snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-          pendingPreview: null,
-          previewSkinUrl: null,
-          previewCapeUrl: null,
-          previewSlim: null,
-        });
-      }
-      get().showToast("Плащ установлен!");
-    } catch (err) {
-      get().showToast(
-        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  },
-
-  resetSkin: async () => {
-    const res = await api<{ user: UserProfile }>("/api/skins", {
-      method: "DELETE",
-    });
-    const snap = get().snapshot;
-    if (snap) {
-      set({
-        snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-        pendingPreview: null,
-        previewSkinUrl: null,
-        previewCapeUrl: null,
-        previewSlim: null,
-      });
-    }
-    get().showToast("Скин сброшен к стандартному Стиву");
-  },
-
-  removeCape: async () => {
-    const res = await api<{ user: UserProfile }>("/api/capes", {
-      method: "DELETE",
-    });
-    const snap = get().snapshot;
-    if (snap) {
-      set({
-        snapshot: { ...snap, auth: { ...snap.auth, user: res.user } },
-        pendingPreview: null,
-        previewSkinUrl: null,
-        previewCapeUrl: null,
-        previewSlim: null,
-      });
-    }
-    get().showToast("Плащ убран");
-  },
-
-  setSkinModelLocal: (model) => {
-    const snap = get().snapshot;
-    if (!snap?.auth?.user) return;
-    set({
-      snapshot: {
-        ...snap,
-        auth: {
-          ...snap.auth,
-          user: { ...snap.auth.user, skin_model: model },
-        },
-      },
-    });
-  },
-
-  setNickLookupResult: (res) => {
-    set({ nickLookupResult: res });
   },
 
   loadRooms: async () => {
@@ -851,9 +664,40 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         snapshot: { ...snap, ...msg.data },
       });
     } else if (msg.type === "auth") {
+      const authData = (msg.data || {}) as AuthSession;
+      const isLoggedIn = !!(authData.access_token && authData.user);
+      const isEly =
+        isLoggedIn &&
+        (authData.provider === "ely" || authData.user?.provider === "ely");
       set({
-        snapshot: { ...snap, auth: msg.data as AuthSession },
+        snapshot: { ...snap, auth: authData },
+        authenticated: isLoggedIn,
+        elyAuthenticated: isEly,
+        elyLoginBusy: false,
+        authModalOpen: false,
+        ...(isEly
+          ? { serverStatusText: "Аккаунт Ely.by" }
+          : {
+              elySkinUrl: null,
+              elyCapeUrl: null,
+              elySlim: false,
+              serverStatusText: isLoggedIn ? "Аккаунт Stellaria" : "Вход не выполнен",
+              ...(isLoggedIn ? {} : { lobbyYaw: 0.35, wardrobeYaw: 0.35, pose: "idle" as const }),
+            }),
       });
+    } else if (msg.type === "ely_textures") {
+      const tex = msg.data?.textures;
+      set({
+        elySkinUrl: tex?.skinUrl ?? null,
+        elyCapeUrl: tex?.capeUrl ?? null,
+        elySlim: !!tex?.slim,
+        elyLoginBusy: false,
+      });
+      get().showToast(
+        tex?.skinUrl
+          ? "Вход через Ely.by выполнен · Скин загружен!"
+          : "Вход через Ely.by выполнен (стандартный скин Steve)"
+      );
     }
   },
 }));

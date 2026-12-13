@@ -398,8 +398,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/admin/modpacks/external/import", post(external_import))
 }
 
-async fn list_public_modpacks(State(state): State<AppState>, headers: HeaderMap) -> ApiResult {
-    let _user = current_user(&state, &headers, None)?;
+async fn list_public_modpacks(State(state): State<AppState>) -> ApiResult {
     let rows = state.db.with(|conn| -> Result<Vec<ModpackRow>, ApiError> {
         let mut stmt = conn
             .prepare("SELECT * FROM modpacks WHERE is_published = 1 ORDER BY updated_at DESC")?;
@@ -418,10 +417,12 @@ async fn get_manifest_public(
     headers: HeaderMap,
     AxumPath(pack_id): AxumPath<String>,
 ) -> ApiResult {
-    let user = current_user(&state, &headers, None)?;
     let row = get_pack_or_404(&state, &pack_id)?;
-    if !row.is_published && !user.is_admin {
-        return Err(ApiError::not_found("Сборка не найдена"));
+    if !row.is_published {
+        let user = current_user(&state, &headers, None)?;
+        if !user.is_admin {
+            return Err(ApiError::not_found("Сборка не найдена"));
+        }
     }
     let (files, external_files, _) = compute_manifest(&state, &row.id);
     Ok(Json(json!({
@@ -437,16 +438,18 @@ async fn download_pack_file(
     headers: HeaderMap,
     AxumPath((pack_id, file_path)): AxumPath<(String, String)>,
 ) -> Response {
-    let user = match current_user(&state, &headers, None) {
-        Ok(u) => u,
-        Err(e) => return e.into_response(),
-    };
     let row = match get_pack_or_404(&state, &pack_id) {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if !row.is_published && !user.is_admin {
-        return ApiError::not_found("Сборка не найдена").into_response();
+    if !row.is_published {
+        let user = match current_user(&state, &headers, None) {
+            Ok(u) => u,
+            Err(e) => return e.into_response(),
+        };
+        if !user.is_admin {
+            return ApiError::not_found("Сборка не найдена").into_response();
+        }
     }
     let rel = match sanitize_pack_rel_path(&file_path) {
         Ok(p) => p,

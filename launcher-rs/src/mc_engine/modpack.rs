@@ -762,6 +762,7 @@ pub struct LaunchCommandOpts {
     pub java_path: PathBuf,
     pub authlib_jar: PathBuf,
     pub server_url: String,
+    pub yggdrasil_url: String,
     pub username: String,
     pub user_uuid: String,
     pub access_token: String,
@@ -773,14 +774,15 @@ pub struct LaunchCommandOpts {
 /// Собрать полную команду запуска (зеркало `build_launch_command`).
 pub fn build_launch_command(opts: &LaunchCommandOpts) -> Result<Vec<String>> {
     let ram = opts.ram_mb.max(1024);
+    let ygg_url = if opts.yggdrasil_url.trim().is_empty() {
+        format!("{}/api/yggdrasil", opts.server_url.trim_end_matches('/'))
+    } else {
+        opts.yggdrasil_url.trim().trim_end_matches('/').to_string()
+    };
     let mut jvm_args = vec![
         format!("-Xmx{ram}M"),
         "-Xms512M".to_string(),
-        format!(
-            "-javaagent:{}={}/api/yggdrasil",
-            opts.authlib_jar.to_string_lossy(),
-            opts.server_url.trim_end_matches('/')
-        ),
+        format!("-javaagent:{}={}", opts.authlib_jar.to_string_lossy(), ygg_url),
         "-Dauthlibinjector.side=client".to_string(),
     ];
     if !opts.extra_jvm_args.trim().is_empty() {
@@ -831,6 +833,7 @@ pub fn build_launch_command(opts: &LaunchCommandOpts) -> Result<Vec<String>> {
 pub struct LaunchOpts {
     pub pack_id: String,
     pub server_url: String,
+    pub yggdrasil_url: String,
     pub username: String,
     pub user_uuid: String,
     pub access_token: String,
@@ -1067,6 +1070,7 @@ pub async fn launch_modpack(
         java_path: java_path.clone(),
         authlib_jar,
         server_url: opts.server_url.clone(),
+        yggdrasil_url: opts.yggdrasil_url.clone(),
         username: opts.username.clone(),
         user_uuid: opts.user_uuid.clone(),
         access_token: opts.access_token.clone(),

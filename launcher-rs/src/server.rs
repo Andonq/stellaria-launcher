@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::multipart::Multipart;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
@@ -28,10 +28,10 @@ use tower_http::services::ServeDir;
 
 use crate::api_client::StellariaApiClient;
 use crate::config::{self, AuthData, LauncherConfig};
+use crate::ely;
 use crate::errors;
 use crate::lan_tunnel::{LanGuestTunnel, LanHostTunnel};
 use crate::mc_engine::modpack::{self, LaunchOpts};
-use crate::skin_catalog::{self, CATALOG_CAPES, CATALOG_SKINS};
 
 /// Максимум строк в кольцевом буфере логов (зеркало `deque(maxlen=300)`).
 const MAX_LOGS: usize = 300;
@@ -147,11 +147,14 @@ pub struct LauncherRuntime {
     progress_message: Mutex<String>,
     progress_pct: AtomicU64,
     last_ui_seen_ms: AtomicU64,
+    oauth_state: Mutex<Option<String>>,
 }
 
 fn empty_auth() -> AuthData {
     AuthData {
+        provider: String::new(),
         access_token: String::new(),
+        refresh_token: String::new(),
         client_token: String::new(),
         user: Value::Null,
     }
@@ -176,6 +179,7 @@ impl LauncherRuntime {
             progress_message: Mutex::new(String::new()),
             progress_pct: AtomicU64::new(0),
             last_ui_seen_ms: AtomicU64::new(now_ms()),
+            oauth_state: Mutex::new(None),
         }
     }
 
@@ -310,6 +314,8 @@ impl LauncherRuntime {
             let t = self.guest_tunnel.lock().unwrap();
             t.as_ref().map(|t| t.local_port())
         };
+        let ely_secret = cfg.effective_ely_client_secret();
+        let ely_has_secret = !ely_secret.is_empty() && ely_secret != config::DEFAULT_ELY_CLIENT_SECRET;
         json!({
             "server_url": cfg.server_url,
             "ram_mb": cfg.ram_mb,
@@ -317,6 +323,10 @@ impl LauncherRuntime {
             "auto_lan_share": cfg.auto_lan_share,
             "lan_broadcast": cfg.lan_broadcast,
             "java_override": cfg.java_override,
+            "ely_configured": cfg.is_ely_configured(),
+            "ely_client_id": cfg.effective_ely_client_id(),
+            "ely_has_secret": ely_has_secret,
+            "ely_redirect_uri": cfg.effective_ely_redirect_uri(),
             "data_dir": config::get_data_dir().display().to_string(),
             "auth": serde_json::to_value(&cfg.auth).unwrap_or(Value::Null),
             "busy": self.is_busy(),
@@ -346,13 +356,20 @@ impl LauncherRuntime {
         *self.guest_room.lock().unwrap() = None;
     }
 
-    /// Сохранить auth из ответа сервера + рассылка `auth` (зеркало
-    /// `runtime.cfg.auth = {...}; save_config(runtime.cfg); emit("auth", ...)`).
-    fn persist_auth(&self, access_token: &str, client_token: &str, user: Value) {
+    fn persist_auth_provider(
+        &self,
+        provider: &str,
+        access_token: &str,
+        refresh_token: &str,
+        client_token: &str,
+        user: Value,
+    ) {
         {
             let mut cfg = self.cfg.write().unwrap();
             cfg.auth = AuthData {
+                provider: provider.to_string(),
                 access_token: access_token.to_string(),
+                refresh_token: refresh_token.to_string(),
                 client_token: client_token.to_string(),
                 user,
             };
@@ -361,6 +378,10 @@ impl LauncherRuntime {
         config::save_config(&cfg);
         let auth_value = serde_json::to_value(&self.cfg_snapshot().auth).unwrap_or(Value::Null);
         self.emit("auth", auth_value);
+    }
+
+    fn persist_auth(&self, access_token: &str, client_token: &str, user: Value) {
+        self.persist_auth_provider("stellaria", access_token, "", client_token, user);
     }
 
     /// Сохранить `user` из ответа (скины/плащи) + рассылка `auth`.
@@ -658,20 +679,50 @@ async fn auth_me(
     State(rt): State<Arc<LauncherRuntime>>,
     headers: axum::http::HeaderMap,
 ) -> ApiResult {
-    // Токен берём из заголовка клиента (UI всегда авторизован через Rust-прокси,
-    // который добавляет Bearer). Запасной вариант — токен в конфиге.
-    // Важно: НЕ использовать «фиксированный» токен слота при каждом запросе,
-    // иначе любой транзитный 401 от Python затирал бы сессию и UI
-    // выбрасывал на экран входа.
+    let snap = rt.cfg_snapshot();
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string))
-        .unwrap_or_else(|| rt.cfg_snapshot().auth.access_token.clone());
+        .unwrap_or_else(|| snap.auth.access_token.clone());
     if bearer.is_empty() {
         return Err(HttpError::new(StatusCode::UNAUTHORIZED, "Не авторизован"));
     }
-    let client = StellariaApiClient::new(&rt.cfg_snapshot().server_url, &bearer);
+
+    if snap.auth.provider == "ely" {
+        let ep = ely::ElyEndpoints::from_env();
+        let client = ely::http_client();
+        match ely::fetch_account_info(&client, &ep, &bearer).await {
+            Ok(info) => {
+                let user = json!({
+                    "id": info.id,
+                    "username": info.username,
+                    "uuid": info.uuid,
+                    "provider": "ely",
+                });
+                {
+                    let mut cfg = rt.cfg.write().unwrap();
+                    cfg.auth.user = user.clone();
+                }
+                let cfg = rt.cfg_snapshot();
+                config::save_config(&cfg);
+                return Ok(Json(json!({ "user": user })));
+            }
+            Err(e) => {
+                if let errors::Error::Api { status_code: 401, .. } = e {
+                    {
+                        let mut cfg = rt.cfg.write().unwrap();
+                        cfg.auth = empty_auth();
+                    }
+                    let cfg = rt.cfg_snapshot();
+                    config::save_config(&cfg);
+                }
+                return Err(HttpError::from(e));
+            }
+        }
+    }
+
+    let client = StellariaApiClient::new(&snap.server_url, &bearer);
     match client.get_me().await {
         Ok(res) => {
             {
@@ -683,7 +734,6 @@ async fn auth_me(
             Ok(Json(res))
         }
         Err(e) => {
-            // Затираем сохранённую сессию только если Python реально сказал 401.
             if let errors::Error::Api { status_code: 401, .. } = e {
                 {
                     let mut cfg = rt.cfg.write().unwrap();
@@ -695,6 +745,187 @@ async fn auth_me(
             Err(HttpError::from(e))
         }
     }
+}
+
+#[derive(Deserialize, Default)]
+struct ElyStartBody {
+    #[serde(default = "default_true_flag")]
+    open_browser: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+async fn ely_oauth_start(
+    State(rt): State<Arc<LauncherRuntime>>,
+    body: Option<Json<ElyStartBody>>,
+) -> ApiResult {
+    let cfg = rt.cfg_snapshot();
+    if !cfg.is_ely_configured() {
+        return Err(HttpError::new(
+            StatusCode::BAD_REQUEST,
+            "Укажите ELY_CLIENT_ID и ELY_CLIENT_SECRET (в .env или в Настройках -> Ely.by OAuth)",
+        ));
+    }
+    let ep = ely::ElyEndpoints::from_env();
+    let client_id = cfg.effective_ely_client_id();
+    let redirect_uri = cfg.effective_ely_redirect_uri();
+    let state = format!(
+        "{:016x}{:016x}",
+        now_ms(),
+        (now_ms().wrapping_mul(6364136223846793005)) ^ 0x517cc1b727220a95
+    );
+    *rt.oauth_state.lock().unwrap() = Some(state.clone());
+
+    let auth_url = ely::build_authorize_url(&ep, &client_id, &redirect_uri, &state)
+        .map_err(|e| HttpError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let open_browser = body.map(|b| b.0.open_browser).unwrap_or(true);
+    if open_browser {
+        if let Err(e) = open::that(&auth_url) {
+            tracing::warn!("Не удалось открыть системный браузер для Ely.by OAuth: {e}");
+        }
+    }
+    Ok(Json(json!({
+        "auth_url": auth_url,
+        "redirect_uri": redirect_uri,
+        "state": state,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ElyCallbackQuery {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+fn callback_html(title: &str, subtitle: &str, ok: bool) -> Html<String> {
+    let color = if ok { "#3be2f5" } else { "#fb7185" };
+    Html(format!(
+        r#"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<title>Stellaria — Ely.by</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#070811; color:#e2e8f0; font-family:system-ui,Segoe UI,sans-serif; }}
+  .box {{ padding:28px 34px; border:2px solid {color}; border-radius:10px; background:#0f1326; text-align:center; max-width:440px; }}
+  h1 {{ margin:0 0 10px; font-size:20px; color:{color}; }}
+  p {{ margin:0; font-size:14px; line-height:1.5; color:#94a3b8; }}
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1>{title}</h1>
+    <p>{subtitle}</p>
+  </div>
+</body>
+</html>"#
+    ))
+}
+
+async fn ely_oauth_callback(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Query(q): Query<ElyCallbackQuery>,
+) -> Response {
+    if let Some(err) = q.error.filter(|s| !s.is_empty()) {
+        let desc = q.error_description.unwrap_or(err);
+        return (
+            StatusCode::BAD_REQUEST,
+            callback_html("Ошибка входа Ely.by", &desc, false),
+        )
+            .into_response();
+    }
+    let Some(code) = q.code.filter(|s| !s.trim().is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            callback_html("Ошибка входа Ely.by", "Не получен код авторизации OAuth (code).", false),
+        )
+            .into_response();
+    };
+    let expected_state = rt.oauth_state.lock().unwrap().take();
+    if let Some(expected) = expected_state {
+        if q.state.as_deref() != Some(expected.as_str()) {
+            return (
+                StatusCode::BAD_REQUEST,
+                callback_html("Ошибка проверки state", "Повторите вход из окна лаунчера Stellaria.", false),
+            )
+                .into_response();
+        }
+    }
+
+    let cfg = rt.cfg_snapshot();
+    let ep = ely::ElyEndpoints::from_env();
+    let client = ely::http_client();
+    let tok = match ely::exchange_code_for_token(
+        &client,
+        &ep,
+        &cfg.effective_ely_client_id(),
+        &cfg.effective_ely_client_secret(),
+        &cfg.effective_ely_redirect_uri(),
+        &code,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                callback_html("Ошибка токена Ely.by", &e.to_string(), false),
+            )
+                .into_response();
+        }
+    };
+
+    let info = match ely::fetch_account_info(&client, &ep, &tok.access_token).await {
+        Ok(i) => i,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                callback_html("Ошибка профиля Ely.by", &e.to_string(), false),
+            )
+                .into_response();
+        }
+    };
+
+    let user = json!({
+        "id": info.id,
+        "username": info.username,
+        "uuid": info.uuid,
+        "provider": "ely",
+    });
+    rt.persist_auth_provider("ely", &tok.access_token, &tok.refresh_token, "", user.clone());
+
+    let textures = ely::fetch_textures_as_data_urls(&client, &ep, &info.username).await;
+    rt.emit(
+        "ely_textures",
+        json!({
+            "username": info.username,
+            "textures": textures,
+        }),
+    );
+
+    let msg = format!(
+        "Вы вошли как {}. Можете закрыть эту вкладку и вернуться в Stellaria Launcher.",
+        info.username
+    );
+    (StatusCode::OK, callback_html("Вход через Ely.by выполнен!", &msg, true)).into_response()
+}
+
+async fn get_ely_textures(Path(username): Path<String>) -> Json<Value> {
+    let ep = ely::ElyEndpoints::from_env();
+    let client = ely::http_client();
+    let payload = ely::fetch_textures_as_data_urls(&client, &ep, &username).await;
+    Json(serde_json::to_value(payload).unwrap_or_else(|_| {
+        json!({ "skinUrl": null, "capeUrl": null, "slim": false })
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -802,174 +1033,6 @@ async fn upload_cape(
 
 async fn delete_cape(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
     let res = rt.api().delete_cape().await.map_err(HttpError::from)?;
-    rt.persist_user(&res);
-    Ok(Json(res))
-}
-
-async fn list_catalog_skins() -> Json<Value> {
-    let skins: Vec<Value> = CATALOG_SKINS
-        .iter()
-        .map(|s| {
-            json!({
-                "id": s.id,
-                "name": s.name,
-                "category": s.category,
-                "model": s.model,
-                "preview_url": format!("/api/catalog/skins/{}.png", s.id),
-            })
-        })
-        .collect();
-    Json(json!({ "skins": skins }))
-}
-
-/// PNG пресета скина; Python-роут `/{preset_id}.png` выражается параметром,
-/// в котором суффикс `.png` срезается здесь.
-async fn get_catalog_skin_png(Path(preset_id): Path<String>) -> Response {
-    let id = preset_id.strip_suffix(".png").unwrap_or(&preset_id);
-    match skin_catalog::get_preset_skin_png(id) {
-        Ok((png, _model)) => Response::builder()
-            .header(header::CONTENT_TYPE, "image/png")
-            .body(Body::from(png))
-            .unwrap_or_else(|_| Response::new(Body::empty())),
-        Err(_) => {
-            HttpError::new(StatusCode::NOT_FOUND, "Скин в каталоге не найден").into_response()
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct ApplyPresetSkinBody {
-    preset_id: String,
-    #[serde(default)]
-    model: Option<String>,
-}
-
-async fn apply_preset_skin(
-    State(rt): State<Arc<LauncherRuntime>>,
-    Json(body): Json<ApplyPresetSkinBody>,
-) -> ApiResult {
-    let (png, default_model) = skin_catalog::get_preset_skin_png(&body.preset_id)
-        .map_err(|_| HttpError::new(StatusCode::NOT_FOUND, "Скин в каталоге не найден"))?;
-    let model = match body.model {
-        Some(ref m) if !m.trim().is_empty() => m.trim().to_lowercase(),
-        _ => default_model.to_string(),
-    };
-    let res = rt
-        .api()
-        .upload_skin(&png, &format!("{}.png", body.preset_id), &model)
-        .await
-        .map_err(HttpError::from)?;
-    rt.persist_user(&res);
-    Ok(Json(res))
-}
-
-async fn list_catalog_capes() -> Json<Value> {
-    let capes: Vec<Value> = CATALOG_CAPES
-        .iter()
-        .map(|c| {
-            json!({
-                "id": c.id,
-                "name": c.name,
-                "preview_url": format!("/api/catalog/capes/{}.png", c.id),
-            })
-        })
-        .collect();
-    Json(json!({ "capes": capes }))
-}
-
-async fn get_catalog_cape_png(Path(cape_id): Path<String>) -> Response {
-    let id = cape_id.strip_suffix(".png").unwrap_or(&cape_id);
-    match skin_catalog::get_preset_cape_png(id) {
-        Ok(png) => Response::builder()
-            .header(header::CONTENT_TYPE, "image/png")
-            .body(Body::from(png))
-            .unwrap_or_else(|_| Response::new(Body::empty())),
-        Err(_) => {
-            HttpError::new(StatusCode::NOT_FOUND, "Плащ в каталоге не найден").into_response()
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct ApplyPresetCapeBody {
-    cape_id: String,
-}
-
-async fn apply_preset_cape(
-    State(rt): State<Arc<LauncherRuntime>>,
-    Json(body): Json<ApplyPresetCapeBody>,
-) -> ApiResult {
-    let png = skin_catalog::get_preset_cape_png(&body.cape_id)
-        .map_err(|_| HttpError::new(StatusCode::NOT_FOUND, "Плащ в каталоге не найден"))?;
-    let res = rt
-        .api()
-        .upload_cape(&png, &format!("{}.png", body.cape_id))
-        .await
-        .map_err(HttpError::from)?;
-    rt.persist_user(&res);
-    Ok(Json(res))
-}
-
-async fn lookup_nickname_skin(Path(nickname): Path<String>) -> ApiResult {
-    use base64::Engine as _;
-    let client = reqwest::Client::new();
-    let lookup = skin_catalog::lookup_skin_by_nickname(&client, &nickname)
-        .await
-        .map_err(|e| HttpError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    let skin_b64 = base64::engine::general_purpose::STANDARD.encode(&lookup.skin_png);
-    let cape_b64 = lookup
-        .cape_png
-        .as_ref()
-        .map(|c| base64::engine::general_purpose::STANDARD.encode(c))
-        .unwrap_or_default();
-    // Python-источники: "Mojang" / "Ely.by".
-    let source = match lookup.source {
-        "mojang" => "Mojang",
-        "ely.by" => "Ely.by",
-        other => other,
-    };
-    Ok(Json(json!({
-        "username": lookup.nickname,
-        "model": lookup.model,
-        "source": source,
-        "skin_b64": skin_b64,
-        "cape_b64": cape_b64,
-    })))
-}
-
-#[derive(Deserialize)]
-struct ApplyBase64SkinBody {
-    skin_b64: String,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    cape_b64: Option<String>,
-}
-
-async fn apply_base64_skin(
-    State(rt): State<Arc<LauncherRuntime>>,
-    Json(body): Json<ApplyBase64SkinBody>,
-) -> ApiResult {
-    use base64::Engine as _;
-    let model = body.model.unwrap_or_else(|| "classic".to_string());
-    let skin_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&body.skin_b64)
-        .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "Некорректные данные скина"))?;
-    let mut res = rt
-        .api()
-        .upload_skin(&skin_bytes, "nickname_skin.png", &model)
-        .await
-        .map_err(HttpError::from)?;
-    if let Some(cape_b64) = body.cape_b64.filter(|s| !s.is_empty()) {
-        let cape_bytes = base64::engine::general_purpose::STANDARD
-            .decode(&cape_b64)
-            .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "Некорректные данные плаща"))?;
-        res = rt
-            .api()
-            .upload_cape(&cape_bytes, "nickname_cape.png")
-            .await
-            .map_err(HttpError::from)?;
-    }
     rt.persist_user(&res);
     Ok(Json(res))
 }
@@ -1145,11 +1208,17 @@ async fn play_modpack(
     let rt_log = rt.clone();
     let rt_lan = rt.clone();
     let rt_exit = rt.clone();
+    let yggdrasil_url = if cfg.auth.provider == "ely" {
+        "https://authserver.ely.by".to_string()
+    } else {
+        format!("{}/api/yggdrasil", cfg.server_url.trim_end_matches('/'))
+    };
     let result = modpack::launch_modpack(
         &rt.api(),
         LaunchOpts {
             pack_id,
             server_url: cfg.server_url.clone(),
+            yggdrasil_url,
             username,
             user_uuid,
             access_token: token,
@@ -1398,6 +1467,12 @@ struct SettingsBody {
     lan_broadcast: Option<bool>,
     #[serde(default)]
     java_override: Option<String>,
+    #[serde(default)]
+    ely_client_id: Option<String>,
+    #[serde(default)]
+    ely_client_secret: Option<String>,
+    #[serde(default)]
+    ely_redirect_uri: Option<String>,
 }
 
 async fn update_settings(
@@ -1412,7 +1487,6 @@ async fn update_settings(
         }
     }
     if let Some(ram) = body.ram_mb {
-        // Python: `max(1024, min(32768, ram_mb))`.
         let clamped = ram.clamp(1024, 32768);
         let mut cfg = rt.cfg.write().unwrap();
         cfg.ram_mb = clamped as u32;
@@ -1432,6 +1506,24 @@ async fn update_settings(
     if let Some(java) = body.java_override {
         let mut cfg = rt.cfg.write().unwrap();
         cfg.java_override = java.trim().to_string();
+    }
+    if let Some(cid) = body.ely_client_id {
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.ely_client_id = cid.trim().to_string();
+    }
+    if let Some(csec) = body.ely_client_secret {
+        let t = csec.trim();
+        if !t.is_empty() {
+            let mut cfg = rt.cfg.write().unwrap();
+            cfg.ely_client_secret = t.to_string();
+        }
+    }
+    if let Some(uri) = body.ely_redirect_uri {
+        let t = uri.trim();
+        if !t.is_empty() {
+            let mut cfg = rt.cfg.write().unwrap();
+            cfg.ely_redirect_uri = t.to_string();
+        }
     }
     let cfg = rt.cfg_snapshot();
     config::save_config(&cfg);
@@ -1543,20 +1635,14 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/auth/register", post(auth_register))
         .route("/auth/logout", post(auth_logout))
         .route("/auth/me", get(auth_me))
-        // Скины/плащи.
+        .route("/auth/ely/start", post(ely_oauth_start))
+        .route("/auth/ely/callback", get(ely_oauth_callback))
+        .route("/ely/textures/{username}", get(get_ely_textures))
+        // Скины/плащи (загрузка PNG для Stellaria-сервера).
         .route("/skins/upload", post(upload_skin))
         .route("/skins", delete(delete_skin))
         .route("/capes/upload", post(upload_cape))
         .route("/capes", delete(delete_cape))
-        // Каталог скинов/плащей + lookup.
-        .route("/catalog/skins", get(list_catalog_skins))
-        .route("/catalog/skins/{preset_id}", get(get_catalog_skin_png))
-        .route("/skins/apply-preset", post(apply_preset_skin))
-        .route("/skins/lookup/{nickname}", get(lookup_nickname_skin))
-        .route("/skins/apply-base64", post(apply_base64_skin))
-        .route("/catalog/capes", get(list_catalog_capes))
-        .route("/catalog/capes/{cape_id}", get(get_catalog_cape_png))
-        .route("/capes/apply-preset", post(apply_preset_cape))
         // Modpacks & запуск.
         .route("/modpacks", get(list_modpacks))
         .route("/modpacks/{pack_id}/details", get(get_modpack_details))

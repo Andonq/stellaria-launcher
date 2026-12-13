@@ -15,7 +15,6 @@ import { useLauncherStore } from "./state/useLauncherStore";
 import type { LauncherSseEvent } from "./types/api";
 
 export default function App(): React.ReactElement {
-  const authenticated = useLauncherStore((s) => s.authenticated);
   const bootstrapApp = useLauncherStore((s) => s.bootstrapApp);
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const handleSseEvent = useLauncherStore((s) => s.handleSseEvent);
@@ -41,9 +40,8 @@ export default function App(): React.ReactElement {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeAllViews]);
 
-  // Subscribe to Rust/Python backend SSE event stream while authenticated
+  // Subscribe to Rust backend SSE event stream unconditionally (needed for OAuth callbacks too)
   useEffect(() => {
-    if (!authenticated) return;
     const es = new EventSource("/api/events");
     es.onmessage = (ev: MessageEvent<string>) => {
       try {
@@ -54,7 +52,7 @@ export default function App(): React.ReactElement {
     return () => {
       es.close();
     };
-  }, [authenticated, handleSseEvent]);
+  }, [handleSseEvent]);
 
   return (
     <>

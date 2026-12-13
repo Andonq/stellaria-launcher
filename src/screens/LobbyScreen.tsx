@@ -10,6 +10,11 @@ import {
 
 export function LobbyScreen(): React.ReactElement {
   const authenticated = useLauncherStore((s) => s.authenticated);
+  const elyAuthenticated = useLauncherStore((s) => s.elyAuthenticated);
+  const elyLoginBusy = useLauncherStore((s) => s.elyLoginBusy);
+  const elySkinUrl = useLauncherStore((s) => s.elySkinUrl);
+  const elyCapeUrl = useLauncherStore((s) => s.elyCapeUrl);
+  const elySlim = useLauncherStore((s) => s.elySlim);
   const activeView = useLauncherStore((s) => s.activeView);
   const activeTileId = useLauncherStore((s) => s.activeTileId);
   const consoleOpen = useLauncherStore((s) => s.consoleOpen);
@@ -26,11 +31,12 @@ export function LobbyScreen(): React.ReactElement {
 
   const setActiveView = useLauncherStore((s) => s.setActiveView);
   const setModpacksMode = useLauncherStore((s) => s.setModpacksMode);
-  const setWardrobeTab = useLauncherStore((s) => s.setWardrobeTab);
+  const setAuthModalOpen = useLauncherStore((s) => s.setAuthModalOpen);
+  const startElyLogin = useLauncherStore((s) => s.startElyLogin);
+  const refreshElySkin = useLauncherStore((s) => s.refreshElySkin);
   const markSkinSeen = useLauncherStore((s) => s.markSkinSeen);
   const loadModpacks = useLauncherStore((s) => s.loadModpacks);
   const inspectModpack = useLauncherStore((s) => s.inspectModpack);
-  const ensureCatalogLoaded = useLauncherStore((s) => s.ensureCatalogLoaded);
   const loadRooms = useLauncherStore((s) => s.loadRooms);
   const loadNews = useLauncherStore((s) => s.loadNews);
   const refreshSystemInfo = useLauncherStore((s) => s.refreshSystemInfo);
@@ -78,9 +84,9 @@ export function LobbyScreen(): React.ReactElement {
   const pack = getSelectedPackFromState({ modpacks, selectedPackId });
   const baseUrl = (snapshot?.server_url || "").replace(/\/$/, "");
   const user = snapshot?.auth?.user;
-  const userSkinUrl = user?.skin_url ? `${baseUrl}${user.skin_url}` : null;
-  const userCapeUrl = user?.cape_url ? `${baseUrl}${user.cape_url}` : null;
-  const isSlim = user?.skin_model === "slim";
+  const stageSkinUrl = elyAuthenticated ? elySkinUrl : null;
+  const stageCapeUrl = elyAuthenticated ? elyCapeUrl : null;
+  const stageSlim = elyAuthenticated ? elySlim : false;
   const running = !!snapshot?.game_running;
 
   const packIconUrl = pack?.icon_url
@@ -136,11 +142,9 @@ export function LobbyScreen(): React.ReactElement {
     if (cur) void inspectModpack(cur.id);
   };
 
-  const openWardrobe = async () => {
+  const openWardrobe = () => {
     markSkinSeen();
-    setWardrobeTab("skins");
     setActiveView("skin", "tile-skin");
-    await ensureCatalogLoaded();
   };
 
   const openLan = async () => {
@@ -169,10 +173,10 @@ export function LobbyScreen(): React.ReactElement {
   };
 
   const pauseLobbyStage =
-    !authenticated || activeView !== "lobby" || consoleOpen || !!newsModalItem || running;
+    activeView !== "lobby" || consoleOpen || !!newsModalItem || running;
 
   return (
-    <div id="launcher-shell" className={authenticated ? "lobby-shell" : "lobby-shell hidden"}>
+    <div id="launcher-shell" className="lobby-shell">
       <main id="view-lobby" className="lobby-stage">
         {/* Left Layered HubTiles */}
         <nav className="lobby-left nav-stack" aria-label="Разделы">
@@ -223,7 +227,9 @@ export function LobbyScreen(): React.ReactElement {
             </span>
             <span className="ht-band">
               <b className="ht-title">Мой скин</b>
-              <span className="ht-sub">Загрузи свой</span>
+              <span className="ht-sub">
+                {elyAuthenticated ? "Скин из Ely.by" : "Войти через Ely.by"}
+              </span>
             </span>
           </button>
 
@@ -270,7 +276,7 @@ export function LobbyScreen(): React.ReactElement {
             onClick={() => void openModpacks("mods")}
           >
             <span id="tile-mods-pill" className="ht-ribbon">
-              {pack ? `✦ ${pack.file_count || 0} файлов` : "✦ 16 образов"}
+              {pack ? `✦ ${pack.file_count || 0} файлов` : "✦ Состав"}
             </span>
             <span className="ht-frame">
               <span className="ht-plate">
@@ -282,13 +288,13 @@ export function LobbyScreen(): React.ReactElement {
               <img className="ht-art" src="/static/assets/tile_mods.png" alt="" />
             </span>
             <span className="ht-band">
-              <b className="ht-title">Каталог</b>
+              <b className="ht-title">Моды</b>
               <span className="ht-sub-row">
                 <span id="tile-mods-sub" className="ht-sub">
-                  {pack ? pack.loader : "Каталог скинов"}
+                  {pack ? pack.loader : "Состав сборки"}
                 </span>
                 <b id="tile-mods-count" className="ht-count">
-                  {pack ? String(pack.file_count || 0) : "16"}
+                  {pack ? String(pack.file_count || 0) : "0"}
                 </b>
               </span>
             </span>
@@ -332,12 +338,33 @@ export function LobbyScreen(): React.ReactElement {
               </span>
             </button>
 
+            {!authenticated ? (
+              <button
+                id="hud-ely-login-btn"
+                className="lb-btn lb-play"
+                style={{
+                  minHeight: "42px",
+                  padding: "0 14px",
+                  fontSize: "12px",
+                  borderRadius: "10px",
+                }}
+                type="button"
+                disabled={elyLoginBusy}
+                onClick={() => void startElyLogin()}
+              >
+                <span className="lb-play-shine" />
+                <span className="lb-play-label">
+                  {elyLoginBusy ? "Ожидание..." : "Войти через Ely.by"}
+                </span>
+              </button>
+            ) : null}
+
             <div className="account-dropdown-wrap" ref={accWrapRef}>
               <button
                 id="hud-user-card"
                 className="lb-btn lb-acc"
                 type="button"
-                title="Профиль Stellaria"
+                title={authenticated ? "Профиль игрока" : "Аккаунт и вход"}
                 onClick={() => setAccountMenuOpen((o) => !o)}
               >
                 <div className="ava">
@@ -346,14 +373,14 @@ export function LobbyScreen(): React.ReactElement {
                     className="face-avatar"
                     width={8}
                     height={8}
-                    skinUrl={userSkinUrl}
+                    skinUrl={stageSkinUrl}
                     fallbackType="steve"
                   />
                 </div>
                 <div className="lb-acc-txt">
                   <div className="acc-nick-row">
                     <b id="sidebar-username" className="acc-nick">
-                      {user?.username || "Игрок"}
+                      {authenticated && user?.username ? user.username : "Steve"}
                     </b>
                     <span
                       id="hud-skin-count"
@@ -373,36 +400,80 @@ export function LobbyScreen(): React.ReactElement {
                 id="account-menu"
                 className={accountMenuOpen ? "acc-menu px-box-sm" : "acc-menu px-box-sm hidden"}
               >
-                <button
-                  id="menu-open-skin-btn"
-                  className="account-menu-item"
-                  type="button"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    void openWardrobe();
-                  }}
-                >
-                  <PxIcon name="sparkles" size={14} /> Гардероб 3D-скинов
-                </button>
+                {!authenticated ? (
+                  <>
+                    <button
+                      id="menu-ely-login-btn"
+                      className="account-menu-item"
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        void startElyLogin();
+                      }}
+                    >
+                      <PxIcon name="sparkles" size={14} /> Войти через Ely.by
+                    </button>
+                    <button
+                      id="menu-local-auth-btn"
+                      className="account-menu-item"
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setAuthModalOpen(true);
+                      }}
+                    >
+                      <PxIcon name="users" size={14} /> Локальный вход Stellaria
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      id="menu-open-skin-btn"
+                      className="account-menu-item"
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        openWardrobe();
+                      }}
+                    >
+                      <PxIcon name="sparkles" size={14} /> Персонаж и скин Ely.by
+                    </button>
+                    {elyAuthenticated ? (
+                      <button
+                        id="menu-refresh-ely-skin-btn"
+                        className="account-menu-item"
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          void refreshElySkin();
+                        }}
+                      >
+                        <PxIcon name="download" size={14} /> Обновить скин с Ely.by
+                      </button>
+                    ) : null}
+                  </>
+                )}
                 <button
                   id="menu-open-settings-btn"
                   className="account-menu-item"
                   type="button"
                   onClick={() => void openSettings()}
                 >
-                  <PxIcon name="gear" size={14} /> Память RAM и Java
+                  <PxIcon name="gear" size={14} /> Настройки и Ely.by OAuth
                 </button>
-                <button
-                  id="logout-btn"
-                  className="account-menu-item danger"
-                  type="button"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    void logout();
-                  }}
-                >
-                  <PxIcon name="x" size={14} /> Выйти из аккаунта
-                </button>
+                {authenticated ? (
+                  <button
+                    id="logout-btn"
+                    className="account-menu-item danger"
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      void logout();
+                    }}
+                  >
+                    <PxIcon name="x" size={14} /> Выйти из аккаунта
+                  </button>
+                ) : null}
               </div>
             </div>
 
@@ -500,15 +571,15 @@ export function LobbyScreen(): React.ReactElement {
             canvasId="skin-3d-canvas"
             canvasClassName="skin-3d-canvas"
             hostClassName="lobby-skin-host"
-            skinUrl={userSkinUrl}
-            capeUrl={userCapeUrl}
-            slim={isSlim}
+            skinUrl={stageSkinUrl}
+            capeUrl={stageCapeUrl}
+            slim={stageSlim}
             pose={pose}
             targetYaw={lobbyYaw}
             paused={pauseLobbyStage}
-            nick={user?.username || "Steve"}
+            nick={elyAuthenticated && user?.username ? user.username : "Steve"}
             variant="lobby"
-            onBodyClick={() => void openWardrobe()}
+            onBodyClick={() => openWardrobe()}
             onPoseChange={setPose}
           />
         </div>

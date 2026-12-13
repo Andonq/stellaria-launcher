@@ -101,7 +101,7 @@ export interface SkinStageProps {
   capeUrl: string | null;
   slim: boolean;
   pose: CharacterPose;
-  targetYaw: number;
+  targetYaw?: number;
   paused?: boolean;
   nick?: string;
   variant?: "lobby" | "wardrobe";
@@ -117,7 +117,7 @@ export function SkinStage({
   capeUrl,
   slim,
   pose,
-  targetYaw,
+  targetYaw = 0.35,
   paused = false,
   nick = "",
   variant = "lobby",
