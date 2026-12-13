@@ -699,9 +699,9 @@ pub fn neoforge_get_installed_version(_minecraft_version: &str, loader_version: 
 /// `versions/`, поэтому предварительная установка ванильной версии здесь не
 /// требуется.
 ///
-/// Отличие от Python: `do_vanilla_launcher_profiles_exists` /
-/// `create_empty_vanilla_launcher_profiles_file` (`launcher_profiles.json`)
-/// не эмулируются — лаунчер не читает profiles-файл Mojang.
+/// Отличие от Python: profiles-файл Mojang лаунчер не читает, но
+/// `ensure_vanilla_launcher_profiles_exists` эмулируется — инсталлятор
+/// NeoForge требует наличия `launcher_profiles.json` в папке игры.
 pub fn neoforge_install(
     mc_version: &str,
     mc_dir: &Path,
@@ -714,6 +714,19 @@ pub fn neoforge_install(
     let temp = tempfile::tempdir().map_err(Error::Io)?;
     let installer_path = temp.path().join("neoforge-installer.jar");
     download_file(&url, &installer_path, None)?;
+
+    // Аналог `ensure_vanilla_launcher_profiles_exists` (`vanilla_launcher.py`):
+    // инсталлятор NeoForge проверяет наличие `launcher_profiles.json` в папке
+    // игры и падает с "There is no Minecraft launcher profile", если его нет.
+    let profiles_path = mc_dir.join("launcher_profiles.json");
+    if !profiles_path.exists() {
+        std::fs::create_dir_all(mc_dir).map_err(Error::Io)?;
+        std::fs::write(
+            &profiles_path,
+            "{\n    \"profiles\": {},\n    \"settings\": {},\n    \"version\": 3\n}",
+        )
+        .map_err(Error::Io)?;
+    }
 
     report(progress, "Running installer", 0);
     let mut cmd = Command::new(java);
