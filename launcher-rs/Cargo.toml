@@ -1,0 +1,49 @@
+[package]
+name = "stellaria-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "Stellaria Launcher (Rust rewrite of the Python launcher)"
+
+[build-dependencies]
+# Встраивание иконки exe и сведений о версии (чистый Rust, без Windows SDK).
+winres = "0.1"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart", "ws"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "multipart", "blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+sha2 = "0.10"
+base64 = "0.22"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+bytes = "1"
+rand = "0.8"
+regex = "1"
+open = "5"
+dirs = "6"
+parking_lot = "0.12"
+uuid = { version = "1", features = ["v4", "serde"] }
+sha1 = "0.10"
+lzma-rs = "0.3"
+tempfile = "3"
+walkdir = "2"
+shlex = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[target.'cfg(windows)'.dependencies]
+# Нативное окно с WebView2 (вместо открытия страницы в браузере).
+wry = "0.58"
+winit = "0.30"
+
+[profile.release]
+lto = true
+strip = true

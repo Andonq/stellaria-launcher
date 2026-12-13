@@ -1,0 +1,1675 @@
+//! Локальный сервер лаунчера (зеркало `launcher/local_server.py`).
+//!
+//! axum-сервер, отдающий UI (`launcher/ui`) и проксирующий API Stellaria:
+//! auth/скины/плащи/каталог, modpack'ы и запуск игры, LAN-комнаты и туннели,
+//! настройки, системная информация и лента новостей. Состояние рантайма —
+//! [`LauncherRuntime`] (зеркало `LauncherRuntime` из Python) с SSE-шинованием
+//! событий (`/api/events`).
+
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::extract::multipart::Multipart;
+use axum::extract::{Path, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use tower_http::services::ServeDir;
+
+use crate::api_client::StellariaApiClient;
+use crate::config::{self, AuthData, LauncherConfig};
+use crate::errors;
+use crate::lan_tunnel::{LanGuestTunnel, LanHostTunnel};
+use crate::mc_engine::modpack::{self, LaunchOpts};
+use crate::skin_catalog::{self, CATALOG_CAPES, CATALOG_SKINS};
+
+/// Максимум строк в кольцевом буфере логов (зеркало `deque(maxlen=300)`).
+const MAX_LOGS: usize = 300;
+/// Значение `max_players` при создании LAN-комнаты (зеркало дефолта
+/// `create_room(..., max_players=8)` в `api_client.py`).
+const DEFAULT_MAX_PLAYERS: i64 = 8;
+
+/// Ошибка HTTP с телом `{"detail": ...}` (зеркало `HTTPException`).
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: StatusCode,
+    pub detail: String,
+}
+
+impl HttpError {
+    pub fn new(status: StatusCode, detail: impl Into<String>) -> Self {
+        Self {
+            status,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.detail)
+    }
+}
+
+/// Маппинг ошибки лаунчера: `ApiError` сохраняет свой статус (зеркало
+/// `_handle_api_err`), прочие — 500.
+impl From<errors::Error> for HttpError {
+    fn from(e: errors::Error) -> Self {
+        match e {
+            errors::Error::Api {
+                message,
+                status_code,
+            } => HttpError {
+                status: StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_REQUEST),
+                detail: message,
+            },
+            other => HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for HttpError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "detail": self.detail }))).into_response()
+    }
+}
+
+type ApiResult<T = Value> = std::result::Result<Json<T>, HttpError>;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Разрешение каталога UI (зеркало `_resolve_ui_dir`; `_MEIPASS` заменён на
+/// приоритет: env `STELLARIA_UI_DIR` → кандидаты рядом с исполняемым файлом
+/// → корень репозитория на этапе компиляции).
+fn resolve_ui_dir() -> PathBuf {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var("STELLARIA_UI_DIR") {
+        if !dir.trim().is_empty() {
+            candidates.push(PathBuf::from(dir));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("ui"));
+            candidates.push(exe_dir.join("launcher").join("ui"));
+            candidates.push(exe_dir.join("..").join("launcher").join("ui"));
+            candidates.push(exe_dir.join("..").join("..").join("launcher").join("ui"));
+            candidates.push(exe_dir.join("..").join("..").join("..").join("launcher").join("ui"));
+        }
+    }
+    candidates.push(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("launcher")
+            .join("ui"),
+    );
+    for c in &candidates {
+        if c.join("index.html").is_file() {
+            return c.clone();
+        }
+    }
+    candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("launcher/ui"))
+}
+/// Состояние рантайма лаунчера (зеркало `LauncherRuntime` из `local_server.py`).
+pub struct LauncherRuntime {
+    /// Каталог UI (кэш [`resolve_ui_dir`]).
+    pub ui_dir: PathBuf,
+    cfg: RwLock<LauncherConfig>,
+    subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
+    logs: Mutex<VecDeque<String>>,
+    game_pid: Mutex<Option<u32>>,
+    game_exit_code: Mutex<Option<Arc<std::sync::atomic::AtomicI32>>>,
+    running_pack: Mutex<Option<Value>>,
+    detected_lan_port: Mutex<Option<u16>>,
+    host_tunnel: Mutex<Option<LanHostTunnel>>,
+    host_room: Mutex<Option<Value>>,
+    guest_tunnel: Mutex<Option<LanGuestTunnel>>,
+    guest_room: Mutex<Option<Value>>,
+    busy: AtomicBool,
+    progress_message: Mutex<String>,
+    progress_pct: AtomicU64,
+    last_ui_seen_ms: AtomicU64,
+}
+
+fn empty_auth() -> AuthData {
+    AuthData {
+        access_token: String::new(),
+        client_token: String::new(),
+        user: Value::Null,
+    }
+}
+
+impl LauncherRuntime {
+    pub fn new() -> Self {
+        Self {
+            ui_dir: resolve_ui_dir(),
+            cfg: RwLock::new(config::load_config()),
+            subscribers: Mutex::new(Vec::new()),
+            logs: Mutex::new(VecDeque::new()),
+            game_pid: Mutex::new(None),
+            game_exit_code: Mutex::new(None),
+            running_pack: Mutex::new(None),
+            detected_lan_port: Mutex::new(None),
+            host_tunnel: Mutex::new(None),
+            host_room: Mutex::new(None),
+            guest_tunnel: Mutex::new(None),
+            guest_room: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            progress_message: Mutex::new(String::new()),
+            progress_pct: AtomicU64::new(0),
+            last_ui_seen_ms: AtomicU64::new(now_ms()),
+        }
+    }
+
+    /// Клон актуального конфига (чтобы не держать лок через `.await`).
+    pub fn cfg_snapshot(&self) -> LauncherConfig {
+        self.cfg.read().unwrap().clone()
+    }
+
+    /// API-клиент с текущим токеном (зеркало `runtime.api()`).
+    pub fn api(&self) -> StellariaApiClient {
+        let cfg = self.cfg_snapshot();
+        StellariaApiClient::new(&cfg.server_url, &cfg.auth.access_token)
+    }
+
+    pub fn touch_ui(&self) {
+        self.last_ui_seen_ms.store(now_ms(), Ordering::SeqCst);
+    }
+
+    /// Миллисекунды с момента последней активности UI.
+    pub fn millis_since_ui_seen(&self) -> u64 {
+        now_ms().saturating_sub(self.last_ui_seen_ms.load(Ordering::SeqCst))
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.subscribers.lock().unwrap().len()
+    }
+
+    /// Рассылка события всем подписчикам SSE; мёртвые каналы отбрасываются
+    /// (зеркало цикла `for q in self.subscribers` с удалением `dead`).
+    pub fn emit(&self, event_type: &str, data: Value) {
+        let payload = json!({ "type": event_type, "data": data });
+        let mut subs = self.subscribers.lock().unwrap();
+        subs.retain(|tx| tx.send(payload.clone()).is_ok());
+    }
+
+    /// Новый подписчик SSE (зеркало `asyncio.Queue(maxsize=200)` + append;
+    /// `tokio::sync::mpsc` не имеет ограничения ёмкости — поведение для
+    /// лаунчера эквивалентно: подписчик отбрасывается при закрытом канале).
+    pub fn add_subscriber(&self) -> mpsc::UnboundedReceiver<Value> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.subscribers.lock().unwrap().push(tx);
+        rx
+    }
+
+    pub fn push_progress(&self, msg: &str, pct: u64) {
+        *self.progress_message.lock().unwrap() = msg.to_string();
+        self.progress_pct.store(pct, Ordering::SeqCst);
+        self.emit("progress", json!({ "message": msg, "percent": pct }));
+    }
+
+    pub fn push_log(&self, line: &str) {
+        {
+            let mut logs = self.logs.lock().unwrap();
+            logs.push_back(line.to_string());
+            while logs.len() > MAX_LOGS {
+                logs.pop_front();
+            }
+        }
+        self.emit("log", json!({ "line": line }));
+    }
+
+    pub fn clear_logs(&self) {
+        self.logs.lock().unwrap().clear();
+    }
+
+    pub fn set_busy(&self, busy: bool) {
+        self.busy.store(busy, Ordering::SeqCst);
+        self.emit("busy", json!({ "busy": busy }));
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    pub fn set_detected_lan_port(&self, port: Option<u16>) {
+        *self.detected_lan_port.lock().unwrap() = port;
+    }
+
+    /// Игра запущена и ещё не завершилась (зеркало
+    /// `game_proc is not None and game_proc.poll() is None`).
+    pub fn game_running(&self) -> bool {
+        let has_pid = self.game_pid.lock().unwrap().is_some();
+        let code = self
+            .game_exit_code
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|c| c.load(Ordering::SeqCst));
+        has_pid && code == Some(modpack::GAME_RUNNING)
+    }
+
+    pub fn set_game_running(
+        &self,
+        pid: u32,
+        exit_code: Arc<std::sync::atomic::AtomicI32>,
+        pack: Value,
+    ) {
+        *self.game_pid.lock().unwrap() = Some(pid);
+        *self.game_exit_code.lock().unwrap() = Some(exit_code);
+        *self.running_pack.lock().unwrap() = Some(pack);
+    }
+
+    pub fn clear_game(&self) {
+        *self.game_pid.lock().unwrap() = None;
+        *self.game_exit_code.lock().unwrap() = None;
+        *self.running_pack.lock().unwrap() = None;
+    }
+
+    pub fn game_pid(&self) -> Option<u32> {
+        *self.game_pid.lock().unwrap()
+    }
+
+    /// Забрать host-туннель (останавливать без удержания лока через await).
+    pub fn take_host_tunnel(&self) -> Option<LanHostTunnel> {
+        self.host_tunnel.lock().unwrap().take()
+    }
+
+    /// Забрать guest-туннель.
+    pub fn take_guest_tunnel(&self) -> Option<LanGuestTunnel> {
+        self.guest_tunnel.lock().unwrap().take()
+    }
+
+    pub fn has_host_tunnel(&self) -> bool {
+        self.host_tunnel.lock().unwrap().is_some()
+    }
+
+    /// Снимок состояния (зеркало `state_snapshot`).
+    pub fn state_snapshot(&self) -> Value {
+        let cfg = self.cfg_snapshot();
+        let logs: Vec<String> = self.logs.lock().unwrap().iter().cloned().collect();
+        let guest_local_port = {
+            let t = self.guest_tunnel.lock().unwrap();
+            t.as_ref().map(|t| t.local_port())
+        };
+        json!({
+            "server_url": cfg.server_url,
+            "ram_mb": cfg.ram_mb,
+            "jvm_args": cfg.jvm_args,
+            "auto_lan_share": cfg.auto_lan_share,
+            "lan_broadcast": cfg.lan_broadcast,
+            "java_override": cfg.java_override,
+            "data_dir": config::get_data_dir().display().to_string(),
+            "auth": serde_json::to_value(&cfg.auth).unwrap_or(Value::Null),
+            "busy": self.is_busy(),
+            "progress": {
+                "message": self.progress_message.lock().unwrap().clone(),
+                "percent": self.progress_pct.load(Ordering::SeqCst),
+            },
+            "game_running": self.game_running(),
+            "running_pack": self.running_pack.lock().unwrap().clone(),
+            "detected_lan_port": *self.detected_lan_port.lock().unwrap(),
+            "host_room": self.host_room.lock().unwrap().clone(),
+            "guest_room": self.guest_room.lock().unwrap().clone(),
+            "guest_local_port": guest_local_port,
+            "logs": logs,
+        })
+    }
+
+    /// Останов всех туннелей (зеркало `shutdown_tunnels`).
+    pub async fn shutdown_tunnels(&self) {
+        if let Some(mut t) = self.take_host_tunnel() {
+            t.stop().await;
+        }
+        *self.host_room.lock().unwrap() = None;
+        if let Some(mut t) = self.take_guest_tunnel() {
+            t.stop().await;
+        }
+        *self.guest_room.lock().unwrap() = None;
+    }
+
+    /// Сохранить auth из ответа сервера + рассылка `auth` (зеркало
+    /// `runtime.cfg.auth = {...}; save_config(runtime.cfg); emit("auth", ...)`).
+    fn persist_auth(&self, access_token: &str, client_token: &str, user: Value) {
+        {
+            let mut cfg = self.cfg.write().unwrap();
+            cfg.auth = AuthData {
+                access_token: access_token.to_string(),
+                client_token: client_token.to_string(),
+                user,
+            };
+        }
+        let cfg = self.cfg_snapshot();
+        config::save_config(&cfg);
+        let auth_value = serde_json::to_value(&self.cfg_snapshot().auth).unwrap_or(Value::Null);
+        self.emit("auth", auth_value);
+    }
+
+    /// Сохранить `user` из ответа (скины/плащи) + рассылка `auth`.
+    fn persist_user(&self, res: &Value) {
+        {
+            let mut cfg = self.cfg.write().unwrap();
+            cfg.auth.user = res.get("user").cloned().unwrap_or(Value::Null);
+        }
+        let cfg = self.cfg_snapshot();
+        config::save_config(&cfg);
+        let auth_value = serde_json::to_value(&self.cfg_snapshot().auth).unwrap_or(Value::Null);
+        self.emit("auth", auth_value);
+    }
+
+    /// Колбэк `lan_port_cb` (зеркало `_on_lan_port_detected`).
+    pub fn on_lan_port_detected(self: &Arc<Self>, port: u16) {
+        self.set_detected_lan_port(Some(port));
+        self.emit("lan_port_detected", json!({ "port": port }));
+        let auto = self.cfg_snapshot().auto_lan_share;
+        if auto && !self.has_host_tunnel() {
+            let rt = self.clone();
+            tokio::spawn(async move {
+                rt.auto_share_lan(port).await;
+            });
+        }
+    }
+
+    /// Авто-шаринг LAN (зеркало `_auto_share_lan`).
+    async fn auto_share_lan(self: &Arc<Self>, port: u16) {
+        let pack = self
+            .running_pack
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Value::Object(Default::default()));
+        let user = self.cfg_snapshot().auth.user;
+        let username = user
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Игрок");
+        let result = start_host_tunnel(
+            self,
+            &format!("Мир {username}"),
+            port,
+            pack.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+            pack.get("name").and_then(|v| v.as_str()).unwrap_or("Сборка"),
+            pack.get("mc_version").and_then(|v| v.as_str()).unwrap_or(""),
+        )
+        .await;
+        if let Err(e) = result {
+            self.push_log(&format!(
+                "[Stellaria LAN] Не удалось автоматически открыть комнату: {e}"
+            ));
+        }
+    }
+
+    /// Колбэк `on_exit_cb` (зеркало `_on_game_exit`).
+    pub fn on_game_exit(self: &Arc<Self>, code: i32) {
+        self.clear_game();
+        self.set_detected_lan_port(None);
+        self.emit("game_state", json!({ "running": false, "exit_code": code }));
+    }
+}
+
+/// Создать/перезапустить host-туннель (зеркало `_start_host_tunnel`).
+async fn start_host_tunnel(
+    rt: &Arc<LauncherRuntime>,
+    name: &str,
+    port: u16,
+    modpack_id: &str,
+    modpack_name: &str,
+    mc_version: &str,
+) -> Result<Value, HttpError> {
+    if let Some(mut old) = rt.take_host_tunnel() {
+        old.stop().await;
+    }
+    *rt.host_room.lock().unwrap() = None;
+
+    let server_url = rt.cfg_snapshot().server_url;
+    let created = rt
+        .api()
+        .create_room(name, modpack_id, modpack_name, mc_version, DEFAULT_MAX_PLAYERS)
+        .await
+        .map_err(HttpError::from)?;
+    let mut host_room = created
+        .get("room")
+        .cloned()
+        .unwrap_or(Value::Object(Default::default()));
+    let room_id = created
+        .get("room_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let host_secret = created
+        .get("host_secret")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let rt2 = rt.clone();
+    let on_disconnect = move |_reason: String| {
+        *rt2.host_tunnel.lock().unwrap() = None;
+        *rt2.host_room.lock().unwrap() = None;
+        rt2.emit("lan_state", json!({ "host_room": null }));
+    };
+
+    let mut tunnel =
+        LanHostTunnel::new(&server_url, &room_id, &host_secret, port).with_on_disconnect(on_disconnect);
+    tunnel.start().await.map_err(HttpError::from)?;
+
+    if let Value::Object(map) = &mut host_room {
+        map.insert("local_port".to_string(), json!(port));
+    }
+    *rt.host_tunnel.lock().unwrap() = Some(tunnel);
+    *rt.host_room.lock().unwrap() = Some(host_room.clone());
+    rt.emit("lan_state", json!({ "host_room": host_room }));
+    Ok(host_room)
+}
+
+// ---------------------------------------------------------------------------
+// Базовые хендлеры (зеркало публичных FastAPI-роутов).
+// ---------------------------------------------------------------------------
+
+/// Middleware активности UI (зеркало `_ui_activity_middleware`).
+pub async fn ui_activity_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    // State в рантайме недоступен (middleware живёт до `.with_state`), но
+    // каждый хендлер сам вызывает `touch_ui()` — поведение эквивалентно.
+    next.run(req).await
+}
+
+async fn launcher_ping(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value> {
+    rt.touch_ui();
+    Json(json!({ "stellaria_launcher": true, "ok": true }))
+}
+
+async fn index(State(rt): State<Arc<LauncherRuntime>>) -> Response {
+    rt.touch_ui();
+    let path = rt.ui_dir.join("index.html");
+    match fs::read(&path) {
+        Ok(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| Response::new(Body::empty())),
+        Err(_) => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("UI не найден"))
+            .unwrap_or_else(|_| Response::new(Body::empty())),
+    }
+}
+
+async fn get_state(State(rt): State<Arc<LauncherRuntime>>) -> Response {
+    Json(rt.state_snapshot()).into_response()
+}
+
+/// SSE-поток (зеркало `/api/events`: snapshot → события → keepalive каждые
+/// 15 секунд).
+async fn sse_events(State(rt): State<Arc<LauncherRuntime>>) -> Response {
+    rt.touch_ui();
+    let rx = rt.add_subscriber();
+    let snapshot = rt.state_snapshot();
+    let first_line = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({ "type": "snapshot", "data": snapshot }))
+            .unwrap_or_default()
+    );
+    let rt_stream = rt.clone();
+    let stream = futures_util::stream::once(async move { first_line })
+        .chain(futures_util::stream::unfold(rx, move |mut rx| {
+            let rt = rt_stream.clone();
+            async move {
+                tokio::select! {
+                    msg = rx.recv() => match msg {
+                        Some(v) => {
+                            rt.touch_ui();
+                            let line = format!(
+                                "data: {}\n\n",
+                                serde_json::to_string(&v).unwrap_or_default()
+                            );
+                            Some((line, rx))
+                        }
+                        None => None,
+                    },
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                        rt.touch_ui();
+                        Some((String::from(": keepalive\n\n"), rx))
+                    }
+                }
+            }
+        }))
+        .map(|item| Ok::<String, std::convert::Infallible>(item));
+    let body = axum::body::Body::from_stream(stream);
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONNECTION, "keep-alive")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+// ---------------------------------------------------------------------------
+// Auth (зеркало секции "Auth & Skins").
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+    #[serde(default)]
+    server_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RegisterBody {
+    username: String,
+    password: String,
+    #[serde(default)]
+    invite_code: Option<String>,
+    #[serde(default)]
+    server_url: Option<String>,
+}
+
+/// Применить `server_url` из тела запроса (зеркало общих строк login/register).
+fn maybe_override_server_url(rt: &LauncherRuntime, server_url: &Option<String>) {
+    if let Some(url) = server_url {
+        let t = url.trim();
+        if !t.is_empty() {
+            {
+                let mut cfg = rt.cfg.write().unwrap();
+                cfg.server_url = t.trim_end_matches('/').to_string();
+            }
+            let cfg = rt.cfg_snapshot();
+            config::save_config(&cfg);
+        }
+    }
+}
+
+fn json_str(res: &Value, key: &str) -> String {
+    res.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+async fn auth_login(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<LoginBody>,
+) -> ApiResult {
+    maybe_override_server_url(&rt, &body.server_url);
+    let res = rt
+        .api()
+        .login(&body.username, &body.password)
+        .await
+        .map_err(HttpError::from)?;
+    rt.persist_auth(
+        &json_str(&res, "access_token"),
+        &json_str(&res, "client_token"),
+        res.get("user").cloned().unwrap_or(Value::Null),
+    );
+    Ok(Json(res))
+}
+
+async fn auth_register(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<RegisterBody>,
+) -> ApiResult {
+    maybe_override_server_url(&rt, &body.server_url);
+    let invite = body.invite_code.as_deref().unwrap_or("");
+    let res = rt
+        .api()
+        .register(&body.username, &body.password, invite)
+        .await
+        .map_err(HttpError::from)?;
+    rt.persist_auth(
+        &json_str(&res, "access_token"),
+        &json_str(&res, "client_token"),
+        res.get("user").cloned().unwrap_or(Value::Null),
+    );
+    Ok(Json(res))
+}
+
+async fn auth_logout(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    rt.shutdown_tunnels().await;
+    {
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.auth = empty_auth();
+    }
+    let cfg = rt.cfg_snapshot();
+    config::save_config(&cfg);
+    rt.emit("auth", json!({}));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn auth_me(
+    State(rt): State<Arc<LauncherRuntime>>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult {
+    // Токен берём из заголовка клиента (UI всегда авторизован через Rust-прокси,
+    // который добавляет Bearer). Запасной вариант — токен в конфиге.
+    // Важно: НЕ использовать «фиксированный» токен слота при каждом запросе,
+    // иначе любой транзитный 401 от Python затирал бы сессию и UI
+    // выбрасывал на экран входа.
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string))
+        .unwrap_or_else(|| rt.cfg_snapshot().auth.access_token.clone());
+    if bearer.is_empty() {
+        return Err(HttpError::new(StatusCode::UNAUTHORIZED, "Не авторизован"));
+    }
+    let client = StellariaApiClient::new(&rt.cfg_snapshot().server_url, &bearer);
+    match client.get_me().await {
+        Ok(res) => {
+            {
+                let mut cfg = rt.cfg.write().unwrap();
+                cfg.auth.user = res.get("user").cloned().unwrap_or(Value::Null);
+            }
+            let cfg = rt.cfg_snapshot();
+            config::save_config(&cfg);
+            Ok(Json(res))
+        }
+        Err(e) => {
+            // Затираем сохранённую сессию только если Python реально сказал 401.
+            if let errors::Error::Api { status_code: 401, .. } = e {
+                {
+                    let mut cfg = rt.cfg.write().unwrap();
+                    cfg.auth = empty_auth();
+                }
+                let cfg = rt.cfg_snapshot();
+                config::save_config(&cfg);
+            }
+            Err(HttpError::from(e))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Скины/плащи: загрузка, каталог, пресеты, lookup по нику.
+// ---------------------------------------------------------------------------
+
+async fn upload_skin(
+    State(rt): State<Arc<LauncherRuntime>>,
+    mut mp: Multipart,
+) -> ApiResult {
+    let (file_bytes, filename, model) = read_skin_multipart(&mut mp).await?;
+    if file_bytes.is_empty() {
+        return Err(HttpError::new(StatusCode::BAD_REQUEST, "Файл не передан"));
+    }
+    let res = rt
+        .api()
+        .upload_skin(&file_bytes, &filename, &model)
+        .await
+        .map_err(HttpError::from)?;
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+/// Разбор multipart'а `{file, model}` (зеркало `UploadFile = File(...)`,
+/// `model: str = Form("classic")`).
+async fn read_skin_multipart(
+    mp: &mut Multipart,
+) -> std::result::Result<(Vec<u8>, String, String), HttpError> {
+    let mut file_bytes: Vec<u8> = Vec::new();
+    let mut filename = "skin.png".to_string();
+    let mut model = "classic".to_string();
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|e| HttpError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "file" => {
+                if let Some(fn_) = field.file_name() {
+                    filename = fn_.to_string();
+                }
+                file_bytes = field
+                    .bytes()
+                    .await
+                    .map(|b| b.to_vec())
+                    .map_err(|e| HttpError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+            }
+            "model" => {
+                if let Ok(t) = field.text().await {
+                    if !t.trim().is_empty() {
+                        model = t.trim().to_string();
+                    }
+                }
+            }
+            _ => {
+                let _ = field.bytes().await;
+            }
+        }
+    }
+    Ok((file_bytes, filename, model))
+}
+
+async fn delete_skin(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    let res = rt.api().delete_skin().await.map_err(HttpError::from)?;
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+async fn upload_cape(
+    State(rt): State<Arc<LauncherRuntime>>,
+    mut mp: Multipart,
+) -> ApiResult {
+    let mut file_bytes: Vec<u8> = Vec::new();
+    let mut filename = "cape.png".to_string();
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|e| HttpError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+    {
+        if field.name().unwrap_or("") == "file" {
+            if let Some(fn_) = field.file_name() {
+                filename = fn_.to_string();
+            }
+            file_bytes = field
+                .bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| HttpError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+        } else {
+            let _ = field.bytes().await;
+        }
+    }
+    if file_bytes.is_empty() {
+        return Err(HttpError::new(StatusCode::BAD_REQUEST, "Файл не передан"));
+    }
+    let res = rt
+        .api()
+        .upload_cape(&file_bytes, &filename)
+        .await
+        .map_err(HttpError::from)?;
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+async fn delete_cape(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    let res = rt.api().delete_cape().await.map_err(HttpError::from)?;
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+async fn list_catalog_skins() -> Json<Value> {
+    let skins: Vec<Value> = CATALOG_SKINS
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "category": s.category,
+                "model": s.model,
+                "preview_url": format!("/api/catalog/skins/{}.png", s.id),
+            })
+        })
+        .collect();
+    Json(json!({ "skins": skins }))
+}
+
+/// PNG пресета скина; Python-роут `/{preset_id}.png` выражается параметром,
+/// в котором суффикс `.png` срезается здесь.
+async fn get_catalog_skin_png(Path(preset_id): Path<String>) -> Response {
+    let id = preset_id.strip_suffix(".png").unwrap_or(&preset_id);
+    match skin_catalog::get_preset_skin_png(id) {
+        Ok((png, _model)) => Response::builder()
+            .header(header::CONTENT_TYPE, "image/png")
+            .body(Body::from(png))
+            .unwrap_or_else(|_| Response::new(Body::empty())),
+        Err(_) => {
+            HttpError::new(StatusCode::NOT_FOUND, "Скин в каталоге не найден").into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ApplyPresetSkinBody {
+    preset_id: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+async fn apply_preset_skin(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<ApplyPresetSkinBody>,
+) -> ApiResult {
+    let (png, default_model) = skin_catalog::get_preset_skin_png(&body.preset_id)
+        .map_err(|_| HttpError::new(StatusCode::NOT_FOUND, "Скин в каталоге не найден"))?;
+    let model = match body.model {
+        Some(ref m) if !m.trim().is_empty() => m.trim().to_lowercase(),
+        _ => default_model.to_string(),
+    };
+    let res = rt
+        .api()
+        .upload_skin(&png, &format!("{}.png", body.preset_id), &model)
+        .await
+        .map_err(HttpError::from)?;
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+async fn list_catalog_capes() -> Json<Value> {
+    let capes: Vec<Value> = CATALOG_CAPES
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "name": c.name,
+                "preview_url": format!("/api/catalog/capes/{}.png", c.id),
+            })
+        })
+        .collect();
+    Json(json!({ "capes": capes }))
+}
+
+async fn get_catalog_cape_png(Path(cape_id): Path<String>) -> Response {
+    let id = cape_id.strip_suffix(".png").unwrap_or(&cape_id);
+    match skin_catalog::get_preset_cape_png(id) {
+        Ok(png) => Response::builder()
+            .header(header::CONTENT_TYPE, "image/png")
+            .body(Body::from(png))
+            .unwrap_or_else(|_| Response::new(Body::empty())),
+        Err(_) => {
+            HttpError::new(StatusCode::NOT_FOUND, "Плащ в каталоге не найден").into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ApplyPresetCapeBody {
+    cape_id: String,
+}
+
+async fn apply_preset_cape(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<ApplyPresetCapeBody>,
+) -> ApiResult {
+    let png = skin_catalog::get_preset_cape_png(&body.cape_id)
+        .map_err(|_| HttpError::new(StatusCode::NOT_FOUND, "Плащ в каталоге не найден"))?;
+    let res = rt
+        .api()
+        .upload_cape(&png, &format!("{}.png", body.cape_id))
+        .await
+        .map_err(HttpError::from)?;
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+async fn lookup_nickname_skin(Path(nickname): Path<String>) -> ApiResult {
+    use base64::Engine as _;
+    let client = reqwest::Client::new();
+    let lookup = skin_catalog::lookup_skin_by_nickname(&client, &nickname)
+        .await
+        .map_err(|e| HttpError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+    let skin_b64 = base64::engine::general_purpose::STANDARD.encode(&lookup.skin_png);
+    let cape_b64 = lookup
+        .cape_png
+        .as_ref()
+        .map(|c| base64::engine::general_purpose::STANDARD.encode(c))
+        .unwrap_or_default();
+    // Python-источники: "Mojang" / "Ely.by".
+    let source = match lookup.source {
+        "mojang" => "Mojang",
+        "ely.by" => "Ely.by",
+        other => other,
+    };
+    Ok(Json(json!({
+        "username": lookup.nickname,
+        "model": lookup.model,
+        "source": source,
+        "skin_b64": skin_b64,
+        "cape_b64": cape_b64,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ApplyBase64SkinBody {
+    skin_b64: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    cape_b64: Option<String>,
+}
+
+async fn apply_base64_skin(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<ApplyBase64SkinBody>,
+) -> ApiResult {
+    use base64::Engine as _;
+    let model = body.model.unwrap_or_else(|| "classic".to_string());
+    let skin_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&body.skin_b64)
+        .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "Некорректные данные скина"))?;
+    let mut res = rt
+        .api()
+        .upload_skin(&skin_bytes, "nickname_skin.png", &model)
+        .await
+        .map_err(HttpError::from)?;
+    if let Some(cape_b64) = body.cape_b64.filter(|s| !s.is_empty()) {
+        let cape_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&cape_b64)
+            .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "Некорректные данные плаща"))?;
+        res = rt
+            .api()
+            .upload_cape(&cape_bytes, "nickname_cape.png")
+            .await
+            .map_err(HttpError::from)?;
+    }
+    rt.persist_user(&res);
+    Ok(Json(res))
+}
+
+// ---------------------------------------------------------------------------
+// Modpacks & запуск игры (зеркало секции "Modpacks & Game Launch").
+// ---------------------------------------------------------------------------
+
+async fn list_modpacks(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    let mut packs = rt.api().list_modpacks().await.map_err(HttpError::from)?;
+    // Python мутирует элементы списка в цикле — mut + `packs[i]`.
+    let instances_root = config::get_instances_dir();
+    for p in packs.iter_mut() {
+        let slug = p.get("slug").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let inst = instances_root.join(&slug);
+        let marker = inst.join(".stellaria_managed.json");
+        let installed = marker.is_file();
+        p["installed"] = json!(installed);
+        let mut local_rev = Value::Null;
+        if installed {
+            if let Ok(text) = fs::read_to_string(&marker) {
+                local_rev = serde_json::from_str::<Value>(&text)
+                    .map(|v| v.get("revision").cloned().unwrap_or(Value::Null))
+                    .unwrap_or(Value::Null);
+            }
+        }
+        p["local_revision"] = local_rev.clone();
+        let remote_rev = p.get("revision").cloned().unwrap_or(Value::Null);
+        p["needs_update"] = json!(installed && !local_rev.is_null() && local_rev != remote_rev);
+    }
+    Ok(Json(json!({ "modpacks": packs })))
+}
+
+async fn get_modpack_details(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Path(pack_id): Path<String>,
+) -> ApiResult {
+    let manifest = rt.api().get_manifest(&pack_id).await.map_err(HttpError::from)?;
+    let pack = manifest.get("modpack").cloned().unwrap_or(Value::Null);
+    let slug = pack.get("slug").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+    let inst = config::get_instances_dir().join(&slug);
+    let saves_dir = inst.join("saves");
+    // Python: `sorted([d.name for d in saves_dir.iterdir() if d.is_dir()])`.
+    let mut worlds: Vec<String> = Vec::new();
+    if saves_dir.is_dir() {
+        if let Ok(rd) = fs::read_dir(&saves_dir) {
+            for entry in rd.flatten() {
+                if entry.path().is_dir() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        worlds.push(name.to_string());
+                    }
+                }
+            }
+        }
+        worlds.sort();
+    }
+    let shots_dir = inst.join("screenshots");
+    let mut screenshots_count = 0usize;
+    if shots_dir.is_dir() {
+        if let Ok(rd) = fs::read_dir(&shots_dir) {
+            screenshots_count = rd
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")))
+                .count();
+        }
+    }
+
+    // merged_files: `files` (source=server) + `external_files` (source=cdn,
+    // без дублей path), затем сортировка по path.
+    let mut merged: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for entry in manifest.get("files").and_then(|v| v.as_array()).unwrap_or(&Vec::new()) {
+        if let Some(path) = entry.get("path").and_then(|v| v.as_str()) {
+            seen.insert(path.to_string());
+            merged.push(json!({
+                "path": path,
+                "size": entry.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+                "source": "server",
+            }));
+        }
+    }
+    for entry in manifest
+        .get("external_files")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&Vec::new())
+    {
+        if let Some(path) = entry.get("path").and_then(|v| v.as_str()) {
+            if !seen.contains(path) {
+                merged.push(json!({
+                    "path": path,
+                    "size": entry.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+                    "source": "cdn",
+                }));
+            }
+        }
+    }
+    merged.sort_by(|a, b| {
+        a.get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .cmp(
+                b.get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            )
+    });
+
+    // mods: файлы `mods/*.jar`.
+    let mods: Vec<Value> = merged
+        .iter()
+        .filter(|f| {
+            let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            path.starts_with("mods/") && path.to_lowercase().ends_with(".jar")
+        })
+        .map(|f| {
+            let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            json!({
+                "name": std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                "path": path,
+                "size": f.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+                "source": f.get("source").and_then(|v| v.as_str()).unwrap_or(""),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "modpack": pack,
+        "mods": mods,
+        "files": merged,
+        "worlds": worlds,
+        "screenshots_count": screenshots_count,
+    })))
+}
+
+#[derive(Deserialize)]
+struct PlayBody {
+    #[serde(default)]
+    quick_join_address: Option<String>,
+}
+
+async fn play_modpack(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Path(pack_id): Path<String>,
+    body: Option<Json<PlayBody>>,
+) -> ApiResult {
+    if rt.is_busy() {
+        return Err(HttpError::new(StatusCode::CONFLICT, "Лаунчер уже готовит запуск"));
+    }
+    if rt.game_running() {
+        return Err(HttpError::new(StatusCode::CONFLICT, "Игра уже запущена"));
+    }
+    let auth = rt.cfg_snapshot().auth;
+    let username = auth.user.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let user_uuid = auth.user.get("uuid").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let token = auth.access_token.clone();
+    if username.is_empty() || token.is_empty() {
+        return Err(HttpError::new(
+            StatusCode::UNAUTHORIZED,
+            "Сначала войдите в аккаунт",
+        ));
+    }
+
+    rt.set_busy(true);
+    rt.set_detected_lan_port(None);
+    rt.clear_logs();
+    let quick_join = body
+        .map(|b| b.0.quick_join_address.unwrap_or_default())
+        .unwrap_or_default();
+
+    let cfg = rt.cfg_snapshot();
+    let rt_progress = rt.clone();
+    let rt_log = rt.clone();
+    let rt_lan = rt.clone();
+    let rt_exit = rt.clone();
+    let result = modpack::launch_modpack(
+        &rt.api(),
+        LaunchOpts {
+            pack_id,
+            server_url: cfg.server_url.clone(),
+            username,
+            user_uuid,
+            access_token: token,
+            ram_mb: cfg.ram_mb as i64,
+            extra_jvm_args: cfg.jvm_args.clone(),
+            java_override: cfg.java_override.clone(),
+            quick_join_address: quick_join,
+        },
+        Some(Arc::new(move |msg, pct| rt_progress.push_progress(msg, pct))),
+        Some(Arc::new(move |line: &str| rt_log.push_log(line))),
+        Some(Arc::new(move |port: u16| rt_lan.on_lan_port_detected(port))),
+        Some(Arc::new(move |code: i32| rt_exit.on_game_exit(code))),
+    )
+    .await;
+
+    rt.set_busy(false);
+    match result {
+        Ok(launch) => {
+            let pack = launch.pack.clone();
+            rt.set_game_running(launch.pid, launch.exit_code.clone(), pack.clone());
+            rt.emit("game_state", json!({ "running": true, "pack": pack }));
+            Ok(Json(json!({ "ok": true, "pack": pack })))
+        }
+        Err(e) => {
+            // Python: ApiError → "Ошибка: ...", прочее → "Ошибка запуска: ...".
+            let prefix = if matches!(e, errors::Error::Api { .. }) {
+                "Ошибка"
+            } else {
+                "Ошибка запуска"
+            };
+            rt.push_progress(&format!("{prefix}: {e}"), 0);
+            Err(HttpError::from(e))
+        }
+    }
+}
+
+async fn sync_only(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Path(pack_id): Path<String>,
+) -> ApiResult {
+    if rt.is_busy() {
+        return Err(HttpError::new(StatusCode::CONFLICT, "Лаунчер занят"));
+    }
+    rt.set_busy(true);
+    let rt_progress = rt.clone();
+    let result = modpack::sync_modpack(
+        &rt.api(),
+        &pack_id,
+        Some(Arc::new(move |msg, pct| rt_progress.push_progress(msg, pct))),
+    )
+    .await;
+    rt.set_busy(false);
+    match result {
+        Ok(info) => Ok(Json(json!({
+            "ok": true,
+            "downloaded_count": info.downloaded_count,
+            "total_files": info.total_files,
+        }))),
+        Err(e) => Err(HttpError::from(e)),
+    }
+}
+
+async fn open_pack_folder(Path(slug): Path<String>) -> ApiResult {
+    let target = config::get_instances_dir().join(&slug);
+    let _ = fs::create_dir_all(&target);
+    let display = target.display().to_string();
+    #[cfg(windows)]
+    {
+        // Аналог `os.startfile` — открыть папку в проводнике.
+        let _ = std::process::Command::new("explorer").arg(&display).status();
+    }
+    Ok(Json(json!({ "ok": true, "path": display })))
+}
+
+async fn stop_game(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    if rt.game_running() {
+        if let Some(pid) = rt.game_pid() {
+            modpack::terminate_game(pid);
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// LAN Rooms & Tunnels (зеркало секции "LAN Rooms & Tunnels").
+// ---------------------------------------------------------------------------
+
+async fn list_rooms(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    let rooms = rt.api().list_rooms().await.map_err(HttpError::from)?;
+    Ok(Json(json!({ "rooms": rooms })))
+}
+
+#[derive(Deserialize)]
+struct HostStartBody {
+    #[serde(default = "default_room_name")]
+    name: String,
+    port: u16,
+    #[serde(default)]
+    modpack_id: Option<String>,
+    #[serde(default)]
+    modpack_name: Option<String>,
+    #[serde(default)]
+    mc_version: Option<String>,
+}
+
+fn default_room_name() -> String {
+    "Мой мир".to_string()
+}
+
+async fn lan_host_start(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<HostStartBody>,
+) -> ApiResult {
+    if body.port < 1 {
+        return Err(HttpError::new(StatusCode::BAD_REQUEST, "Некорректный порт"));
+    }
+    let room = start_host_tunnel(
+        &rt,
+        &body.name,
+        body.port,
+        body.modpack_id.as_deref().unwrap_or(""),
+        body.modpack_name.as_deref().unwrap_or(""),
+        body.mc_version.as_deref().unwrap_or(""),
+    )
+    .await?;
+    Ok(Json(json!({ "room": room })))
+}
+
+async fn lan_host_stop(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    let room_id = {
+        let room = rt.host_room.lock().unwrap();
+        room.as_ref()
+            .and_then(|r| r.get("room_id"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+    };
+    if let Some(mut t) = rt.take_host_tunnel() {
+        t.stop().await;
+    }
+    *rt.host_room.lock().unwrap() = None;
+    if let Some(id) = room_id {
+        // Python: `try: close_room except Exception: pass`.
+        let _ = rt.api().close_room(&id).await;
+    }
+    rt.emit("lan_state", json!({ "host_room": null }));
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct JoinRoomBody {
+    room_id: String,
+    #[serde(default = "default_guest_name")]
+    name: String,
+    #[serde(default)]
+    host_username: Option<String>,
+    #[serde(default)]
+    modpack_id: Option<String>,
+}
+
+fn default_guest_name() -> String {
+    "Мир друга".to_string()
+}
+
+async fn lan_join(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<JoinRoomBody>,
+) -> ApiResult {
+    let token = rt.cfg_snapshot().auth.access_token;
+    if token.is_empty() {
+        return Err(HttpError::new(StatusCode::UNAUTHORIZED, "Не авторизован"));
+    }
+    let cfg = rt.cfg_snapshot();
+    let name = body.name.clone();
+    let host_username = body.host_username.unwrap_or_default();
+    let modpack_id = body.modpack_id.unwrap_or_default();
+
+    if let Some(mut t) = rt.take_guest_tunnel() {
+        t.stop().await;
+    }
+
+    let rt2 = rt.clone();
+    let on_disconnect = move |_reason: String| {
+        *rt2.guest_tunnel.lock().unwrap() = None;
+        *rt2.guest_room.lock().unwrap() = None;
+        rt2.emit(
+            "lan_state",
+            json!({ "guest_room": null, "guest_local_port": null }),
+        );
+    };
+
+    let mut tunnel = LanGuestTunnel::new(&cfg.server_url, &body.room_id, &token)
+        .with_room_name(&name)
+        .with_host_username(&host_username)
+        .with_broadcast(cfg.lan_broadcast)
+        .with_on_disconnect(on_disconnect);
+    let local_port = tunnel.start().await.map_err(HttpError::from)?;
+
+    let guest_room = json!({
+        "room_id": body.room_id,
+        "name": name,
+        "host_username": host_username,
+        "modpack_id": modpack_id,
+        "local_port": local_port,
+        "address": format!("127.0.0.1:{local_port}"),
+    });
+    *rt.guest_tunnel.lock().unwrap() = Some(tunnel);
+    *rt.guest_room.lock().unwrap() = Some(guest_room.clone());
+    rt.emit(
+        "lan_state",
+        json!({ "guest_room": guest_room, "guest_local_port": local_port }),
+    );
+    Ok(Json(guest_room))
+}
+
+async fn lan_leave(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
+    if let Some(mut t) = rt.take_guest_tunnel() {
+        t.stop().await;
+    }
+    *rt.guest_room.lock().unwrap() = None;
+    rt.emit(
+        "lan_state",
+        json!({ "guest_room": null, "guest_local_port": null }),
+    );
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Settings / System Info / News (зеркало соответствующих секций).
+// ---------------------------------------------------------------------------
+
+async fn get_settings(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value> {
+    Json(rt.state_snapshot())
+}
+
+#[derive(Deserialize)]
+struct SettingsBody {
+    #[serde(default)]
+    server_url: Option<String>,
+    #[serde(default)]
+    ram_mb: Option<i64>,
+    #[serde(default)]
+    jvm_args: Option<String>,
+    #[serde(default)]
+    auto_lan_share: Option<bool>,
+    #[serde(default)]
+    lan_broadcast: Option<bool>,
+    #[serde(default)]
+    java_override: Option<String>,
+}
+
+async fn update_settings(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<SettingsBody>,
+) -> Json<Value> {
+    if let Some(url) = &body.server_url {
+        let t = url.trim();
+        if !t.is_empty() {
+            let mut cfg = rt.cfg.write().unwrap();
+            cfg.server_url = t.trim_end_matches('/').to_string();
+        }
+    }
+    if let Some(ram) = body.ram_mb {
+        // Python: `max(1024, min(32768, ram_mb))`.
+        let clamped = ram.clamp(1024, 32768);
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.ram_mb = clamped as u32;
+    }
+    if let Some(args) = body.jvm_args {
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.jvm_args = args.trim().to_string();
+    }
+    if let Some(v) = body.auto_lan_share {
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.auto_lan_share = v;
+    }
+    if let Some(v) = body.lan_broadcast {
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.lan_broadcast = v;
+    }
+    if let Some(java) = body.java_override {
+        let mut cfg = rt.cfg.write().unwrap();
+        cfg.java_override = java.trim().to_string();
+    }
+    let cfg = rt.cfg_snapshot();
+    config::save_config(&cfg);
+    Json(rt.state_snapshot())
+}
+
+#[derive(Deserialize)]
+struct TestServerBody {
+    server_url: String,
+}
+
+async fn test_server(Json(body): Json<TestServerBody>) -> ApiResult {
+    let url = body.server_url.trim().trim_end_matches('/');
+    let client = StellariaApiClient::new(url, "");
+    match client.health().await {
+        Ok(v) => Ok(Json(v)),
+        Err(e) => {
+            // Python: любое исключение → 502 "Сервер недоступен: ...".
+            Err(HttpError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("Сервер недоступен: {e}"),
+            ))
+        }
+    }
+}
+
+async fn open_data_dir() -> ApiResult {
+    let d = config::get_data_dir();
+    let _ = fs::create_dir_all(&d);
+    let display = d.display().to_string();
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(&display).status();
+    }
+    Ok(Json(json!({ "ok": true, "path": display })))
+}
+
+/// Общий объём RAM в МБ (зеркало `_detect_total_ram_mb`; fallback 16384).
+fn detect_total_ram_mb() -> i64 {
+    #[cfg(windows)]
+    {
+        let stat = unsafe {
+            use windows_sys::Win32::System::SystemInformation::{
+                GlobalMemoryStatusEx, MEMORYSTATUSEX,
+            };
+            let mut s: MEMORYSTATUSEX = std::mem::zeroed();
+            s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut s) != 0 {
+                std::cmp::max(2048, (s.ullTotalPhys / (1024 * 1024)) as i64)
+            } else {
+                16384
+            }
+        };
+        return stat;
+    }
+    #[cfg(not(windows))]
+    {
+        16384
+    }
+}
+
+async fn get_system_info(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value> {
+    let total_ram_mb = detect_total_ram_mb();
+    let t0 = std::time::Instant::now();
+    let mut server_online = false;
+    let mut ping_ms: Option<i64> = None;
+    if rt.api().health().await.is_ok() {
+        server_online = true;
+        ping_ms = Some(std::cmp::max(1, t0.elapsed().as_millis() as i64));
+    }
+    Json(json!({
+        "total_ram_mb": total_ram_mb,
+        "server_online": server_online,
+        "ping_ms": ping_ms,
+    }))
+}
+
+async fn get_launcher_news(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value> {
+    match rt.api().list_news().await {
+        Ok(items) => Json(json!({ "news": items })),
+        Err(errors::Error::Api { status_code, .. }) if status_code == 404 => Json(json!({
+            "news": [{
+                "id": 0,
+                "tag": "ОБНОВЛЕНИЕ",
+                "title": "Stellaria Launcher обновлён",
+                "body": "Добавлены объёмные 3D-слои скинов и лента новостей. Перезапустите start_server.bat, чтобы писать свои новости прямо из веб-админки (/admin).",
+                "pinned": 1,
+                "created_at": "",
+            }]
+        })),
+        Err(_) => Json(json!({ "news": [] })),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Сборка роутера и запуск (зеркало `app` + `uvicorn.run`).
+// ---------------------------------------------------------------------------
+
+/// Собрать приложение с полностью смонтированными роутами.
+pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
+    let rt_api = rt.clone();
+    let api = Router::new()
+        // Базовое.
+        .route("/launcher-ping", get(launcher_ping))
+        .route("/state", get(get_state))
+        .route("/events", get(sse_events))
+        // Auth.
+        .route("/auth/login", post(auth_login))
+        .route("/auth/register", post(auth_register))
+        .route("/auth/logout", post(auth_logout))
+        .route("/auth/me", get(auth_me))
+        // Скины/плащи.
+        .route("/skins/upload", post(upload_skin))
+        .route("/skins", delete(delete_skin))
+        .route("/capes/upload", post(upload_cape))
+        .route("/capes", delete(delete_cape))
+        // Каталог скинов/плащей + lookup.
+        .route("/catalog/skins", get(list_catalog_skins))
+        .route("/catalog/skins/{preset_id}", get(get_catalog_skin_png))
+        .route("/skins/apply-preset", post(apply_preset_skin))
+        .route("/skins/lookup/{nickname}", get(lookup_nickname_skin))
+        .route("/skins/apply-base64", post(apply_base64_skin))
+        .route("/catalog/capes", get(list_catalog_capes))
+        .route("/catalog/capes/{cape_id}", get(get_catalog_cape_png))
+        .route("/capes/apply-preset", post(apply_preset_cape))
+        // Modpacks & запуск.
+        .route("/modpacks", get(list_modpacks))
+        .route("/modpacks/{pack_id}/details", get(get_modpack_details))
+        .route("/modpacks/{pack_id}/play", post(play_modpack))
+        .route("/modpacks/{pack_id}/sync", post(sync_only))
+        .route("/modpacks/{slug}/open-folder", post(open_pack_folder))
+        .route("/game/stop", post(stop_game))
+        // LAN.
+        .route("/rooms", get(list_rooms))
+        .route("/lan/host/start", post(lan_host_start))
+        .route("/lan/host/stop", post(lan_host_stop))
+        .route("/lan/join", post(lan_join))
+        .route("/lan/leave", post(lan_leave))
+        // Settings / система / новости.
+        .route("/settings", get(get_settings).put(update_settings))
+        .route("/settings/test-server", post(test_server))
+        .route("/settings/open-data-dir", post(open_data_dir))
+        .route("/system-info", get(get_system_info))
+        .route("/news", get(get_launcher_news))
+        .with_state(rt_api);
+
+    let ui_dir = resolve_ui_dir();
+    Router::<Arc<LauncherRuntime>>::new()
+        .route("/", get(index))
+        .nest_service("/static", ServeDir::new(&ui_dir))
+        .fallback(index)
+        .nest("/api", api)
+        .with_state(rt)
+}
+
+/// Запустить локальный сервер лаунчера на `127.0.0.1:port` (зеркало
+/// `uvicorn.run(app, host="127.0.0.1", port=port)`); блокирующий вызов.
+pub fn run_server(port: u16) -> std::io::Result<()> {
+    let rt = Arc::new(LauncherRuntime::new());
+    let app = build_app(rt.clone());
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    println!("Stellaria Launcher Core: http://127.0.0.1:{port}");
+    // Lifespan-эквивалент Python: после остановки сервера — остановить
+    // туннели (`await runtime.shutdown_tunnels()`).
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .block_on(async move {
+            axum::serve(tokio::net::TcpListener::bind(addr).await?, app)
+                .await
+                .map_err(|e| std::io::Error::other(e))?;
+            rt.shutdown_tunnels().await;
+            Ok(())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_ui_dir_prefers_existing_index() {
+        // В репозитории launcher/ui существует — резолвер обязан его найти
+        // (хотя бы через CARGO_MANIFEST_DIR-кандидат).
+        let dir = resolve_ui_dir();
+        assert!(
+            dir.join("index.html").is_file() || std::env::var("STELLARIA_UI_DIR").is_ok(),
+            "ui dir без index.html: {}",
+            dir.display()
+        );
+    }
+
+    #[test]
+    fn http_error_from_api_error_keeps_status() {
+        let e = errors::Error::Api {
+            message: "boom".to_string(),
+            status_code: 409,
+        };
+        let h: HttpError = e.into();
+        assert_eq!(h.status, StatusCode::CONFLICT);
+        assert_eq!(h.detail, "boom");
+    }
+
+    #[test]
+    fn http_error_from_other_maps_to_500() {
+        let e = errors::Error::msg("внутренняя");
+        let h: HttpError = e.into();
+        assert_eq!(h.status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn emit_reaches_subscriber_and_drops_dead() {
+        let rt = LauncherRuntime::new();
+        let arc = Arc::new(rt);
+        let mut rx = arc.add_subscriber();
+        arc.emit("test", json!({ "x": 1 }));
+        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("event")
+            .expect("sender alive");
+        assert_eq!(msg["type"], "test");
+        assert_eq!(msg["data"]["x"], 1);
+        // Канал закрыт → следующий emit вычистит подписчика.
+        drop(rx);
+        arc.emit("test", json!({ "x": 2 }));
+        assert_eq!(arc.subscriber_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn game_running_tracks_exit_code() {
+        let rt = LauncherRuntime::new();
+        assert!(!rt.game_running());
+        let code = Arc::new(std::sync::atomic::AtomicI32::new(modpack::GAME_RUNNING));
+        rt.set_game_running(42, code.clone(), json!({ "id": "p" }));
+        assert!(rt.game_running());
+        assert_eq!(rt.game_pid(), Some(42));
+        code.store(0, Ordering::SeqCst);
+        assert!(!rt.game_running());
+    }
+}

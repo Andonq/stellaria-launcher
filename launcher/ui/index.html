@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stellaria Launcher</title>
+  <link rel="icon" type="image/png" href="/static/assets/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
+</head>
+<body>
+  <!-- Cosmic PixelField Backdrop (Millida stageArt + PixelField in deep space Stellaria palette) -->
+  <canvas id="starfield" class="pixel-field" aria-hidden="true"></canvas>
+  <canvas id="pixel-fx" class="pixel-field pixel-fx" aria-hidden="true"></canvas>
+
+  <!-- Global Top Brand Strip (always visible like Millida Titlebar) -->
+  <header class="millida-titlebar">
+    <div class="tb-center">
+      <span class="brand-badge-sm" aria-hidden="true">
+        <svg class="px-icon" width="18" height="18" viewBox="0 0 12 12" shape-rendering="crispEdges">
+          <use href="#px-planet" />
+        </svg>
+      </span>
+      <span class="tb-name">STELLARIA LAUNCHER</span>
+    </div>
+  </header>
+
+  <!-- ========================================================= -->
+  <!-- AUTH OVERLAY (Millida .lg2 2-Column Layout over Cosmic BG) -->
+  <!-- ========================================================= -->
+  <div id="auth-overlay" class="auth-overlay lg2">
+    <div class="lg2-wrap">
+      <div class="auth-card lg2-card px-box">
+        <div class="auth-brand-row">
+          <div class="brand-badge-lg">
+            <svg class="px-icon" width="32" height="32" viewBox="0 0 12 12" shape-rendering="crispEdges">
+              <use href="#px-planet" />
+            </svg>
+          </div>
+          <div>
+            <h1 class="brand-wordmark">STELLARIA</h1>
+            <p class="meta-text">Сборки друзей · 3D-скины · Орбитальный LAN</p>
+          </div>
+        </div>
+
+        <div class="auth-tabs">
+          <button class="auth-tab active" data-mode="login" type="button">Вход</button>
+          <button class="auth-tab" data-mode="register" type="button">Регистрация</button>
+        </div>
+
+        <form id="auth-form" class="stack">
+          <label class="field">
+            <span>Игровой ник (3–16 символов)</span>
+            <input type="text" id="auth-username" class="mc-input" placeholder="Steve" required autocomplete="username" />
+          </label>
+          <label class="field">
+            <span>Пароль</span>
+            <input type="password" id="auth-password" class="mc-input" placeholder="••••••••" required autocomplete="current-password" />
+          </label>
+          <label id="auth-invite-wrap" class="field hidden">
+            <span>Инвайт-код</span>
+            <input type="text" id="auth-invite" class="mc-input" placeholder="STELLARIA-START" />
+          </label>
+
+          <details class="server-details">
+            <summary>Адрес сервера</summary>
+            <input type="text" id="auth-server-url" class="mc-input" value="http://127.0.0.1:8765" />
+          </details>
+
+          <div id="auth-error" class="error-box hidden"></div>
+          <button type="submit" id="auth-submit-btn" class="mc-btn mc-btn-emerald btn-full">▶ Войти в лаунчер</button>
+        </form>
+      </div>
+
+      <!-- Right Showcase Artwork (Millida .lg2-art style) -->
+      <div class="lg2-showcase" aria-hidden="true">
+        <div class="lg2-glow"></div>
+        <img src="/static/assets/tile_friends.png" alt="" class="lg2-hero-img" draggable="false" />
+        <img src="/static/assets/promo_wings.png" alt="" class="lg2-wings-img" draggable="false" />
+        <div class="lg2-badges">
+          <span class="lg2-chip">
+            <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-rocket" /></svg>
+            Сборки в 1 клик
+          </span>
+          <span class="lg2-chip">
+            <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-sparkles" /></svg>
+            Объёмные 3D-слои
+          </span>
+          <span class="lg2-chip">
+            <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-satellite" /></svg>
+            LAN без VPN
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MAIN LOBBY SHELL (Millida Full-Bleed Stage)               -->
+  <!-- ========================================================= -->
+  <div id="launcher-shell" class="lobby-shell hidden">
+    <main class="lobby-stage">
+      <!-- Center Full-Height 3D Character Canvas -->
+      <div class="lobby-char-stage">
+        <div id="lan-live-pill" class="lan-live-pill px-box-sm hidden">
+          <div id="lan-live-detected" class="lan-live-row hidden">
+            <span>Открыт мир на порту <strong id="detected-port-value">25565</strong></span>
+            <button id="quick-share-lan-btn" class="mc-btn mc-btn-emerald btn-xs" type="button">Поделиться</button>
+          </div>
+          <div id="lan-live-guest" class="lan-live-row hidden">
+            <span>Туннель: <code id="live-guest-addr">127.0.0.1:0</code></span>
+            <button id="copy-live-addr-btn" class="mc-btn mc-btn-dark btn-xs" type="button">Копировать</button>
+          </div>
+        </div>
+
+        <canvas id="skin-3d-canvas" width="520" height="580"></canvas>
+      </div>
+
+      <!-- Left Column: 4 Layered Millida HubTiles -->
+      <nav class="lobby-left nav-stack" aria-label="Разделы">
+        <button id="tile-modpacks" class="ht ht-packs feature-tile active" type="button">
+          <span class="ht-frame" aria-hidden="true">
+            <span class="ht-plate">
+              <span class="ht-rays"></span>
+              <span class="ht-edge-t"></span>
+            </span>
+          </span>
+          <span class="ht-artbox" aria-hidden="true">
+            <img class="ht-art" src="/static/assets/tile_packs.png" alt="" draggable="false" />
+          </span>
+          <span class="ht-band">
+            <b class="ht-title">Сборки</b>
+            <span id="tile-packs-sub" class="ht-sub">Библиотека модпаков</span>
+          </span>
+        </button>
+
+        <button id="tile-skin" class="ht ht-wardrobe feature-tile is-hot" type="button">
+          <span class="ht-frame" aria-hidden="true">
+            <span class="ht-plate">
+              <span class="ht-rays"></span>
+              <span class="ht-edge-t"></span>
+            </span>
+          </span>
+          <span class="ht-artbox" aria-hidden="true">
+            <img class="ht-art" src="/static/assets/tile_skin.png" alt="" draggable="false" />
+          </span>
+          <span class="ht-band">
+            <b class="ht-title">Мой скин</b>
+            <span class="ht-sub">Загрузи свой</span>
+          </span>
+          <span id="tile-skin-badge" class="ht-gift" aria-hidden="true">!</span>
+        </button>
+
+        <button id="tile-lan" class="ht ht-lan feature-tile" type="button">
+          <span class="ht-frame" aria-hidden="true">
+            <span class="ht-plate">
+              <span class="ht-rays"></span>
+              <span class="ht-edge-t"></span>
+            </span>
+          </span>
+          <span id="tile-lan-ring" class="px-run-ring ht-run hidden" aria-hidden="true"></span>
+          <span class="ht-artbox" aria-hidden="true">
+            <img class="ht-art" src="/static/assets/tile_friends.png" alt="" draggable="false" />
+          </span>
+          <span class="ht-band">
+            <b class="ht-title">С друзьями</b>
+            <span id="tile-lan-sub" class="ht-sub">Локальные миры</span>
+            <span class="ht-ribbon">Без VPN</span>
+          </span>
+          <span id="tile-lan-badge" class="ht-gift hidden" aria-hidden="true">!</span>
+        </button>
+
+        <button id="tile-catalog-mods" class="ht ht-catalog feature-tile" type="button">
+          <span class="ht-frame" aria-hidden="true">
+            <span class="ht-plate">
+              <span class="ht-rays"></span>
+              <span class="ht-edge-t"></span>
+            </span>
+          </span>
+          <span class="ht-artbox" aria-hidden="true">
+            <img class="ht-art" src="/static/assets/tile_mods.png" alt="" draggable="false" />
+          </span>
+          <span class="ht-band">
+            <b class="ht-title">Каталог</b>
+            <span class="ht-sub-row">
+              <span id="tile-mods-sub" class="ht-sub">Скины · Моды</span>
+              <b id="tile-mods-count" class="ht-count">16</b>
+            </span>
+            <span id="tile-mods-pill" class="ht-ribbon">✦ 16 образов</span>
+          </span>
+        </button>
+      </nav>
+
+      <!-- Top-Right Standalone HUD Buttons (Millida .topbar.is-lobby) -->
+      <div class="lobby-hud-top topbar is-lobby">
+        <div class="lb-btns">
+          <button id="hud-online-btn" class="lb-btn lb-friends" type="button" title="Миры друзей в сети">
+            <span id="hud-heads-wrap" class="lb-heads off" aria-hidden="true">
+              <canvas id="hud-head-steve" class="lb-head" width="32" height="32"></canvas>
+              <canvas id="hud-head-alex" class="lb-head" width="32" height="32"></canvas>
+            </span>
+            <span class="lb-txt">
+              <b id="hud-rooms-count">0</b>
+              <i>в сети</i>
+            </span>
+          </button>
+
+          <div class="account-dropdown-wrap">
+            <button id="hud-user-card" class="lb-btn lb-acc account" type="button" title="Профиль игрока">
+              <span class="ava">
+                <canvas id="sidebar-face" class="face-avatar" width="8" height="8"></canvas>
+              </span>
+              <span class="lb-acc-txt">
+                <span class="acc-nick-row">
+                  <span id="sidebar-username" class="acc-nick">Steve</span>
+                  <span class="acc-streak" title="Доступно сборок">
+                    <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-flame" /></svg>
+                    <b id="user-pack-count">1</b>
+                  </span>
+                </span>
+                <i id="server-status-text">Аккаунт Stellaria</i>
+              </span>
+              <svg class="px-icon acc-chev" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-chev-d" /></svg>
+            </button>
+
+            <div id="account-menu" class="account-menu acc-menu px-box hidden">
+              <button type="button" id="menu-open-skin-btn" class="account-menu-item">
+                <svg class="px-icon" width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-skin" /></svg>
+                Сменить скин и плащ
+              </button>
+              <button type="button" id="menu-open-settings-btn" class="account-menu-item">
+                <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-gear" /></svg>
+                Настройки памяти и сервера
+              </button>
+              <button type="button" id="logout-btn" class="account-menu-item danger">
+                <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-x" /></svg>
+                Выйти из аккаунта
+              </button>
+            </div>
+          </div>
+
+          <button id="toggle-console-btn" class="lb-btn lb-probe" type="button" title="Консоль и логи Minecraft">
+            <svg class="px-icon" width="24" height="24" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-probe" /></svg>
+            <span id="running-dot" class="live-dot hidden"></span>
+          </button>
+
+          <button id="open-settings-btn" class="lb-btn lb-gear" type="button" title="Настройки">
+            <svg class="px-icon" width="24" height="24" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-gear" /></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right-Center Cosmic News & Sync Carousel Card (matching Millida Recommend card) -->
+      <aside class="lobby-right-card" aria-label="Новости и статус сборок">
+        <div class="lrec-card">
+          <div class="lrec-top-strip">
+            <span class="lrec-kicker">
+              <svg class="px-icon" width="13" height="13" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-satellite" /></svg>
+              <span id="hud-update-text" class="update-bar-text">Проверка сборок...</span>
+            </span>
+            <div class="lrec-top-actions">
+              <button id="quick-sync-btn" class="lrec-mini-btn" type="button" title="Синхронизировать и проверить обновления">
+                <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-refresh" /></svg>
+              </button>
+              <button id="refresh-lobby-news-btn" class="lrec-mini-btn" type="button" title="Обновить новости">↻</button>
+            </div>
+          </div>
+
+          <div class="lrec-content-wrap">
+            <div class="lrec-watermark" aria-hidden="true">
+              <svg class="px-icon" width="68" height="68" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-planet" /></svg>
+            </div>
+            <div id="lobby-news-list" class="news-feed-list">
+              <div class="meta-text">Загрузка новостей...</div>
+            </div>
+          </div>
+        </div>
+        <div id="lobby-news-dots" class="lrec-dots" aria-hidden="true"></div>
+      </aside>
+
+      <!-- Bottom Centered Launch Dock & Action Chips (Millida .lobby-side / .lobby-row) -->
+      <footer class="launch-dock-wrap lobby-side">
+        <div class="lobby-who">
+          <div class="lobby-chips hero-quick-row">
+            <button id="hero-find-rooms-btn" class="lchip" type="button">
+              <svg class="px-icon" width="15" height="15" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-search" /></svg>
+              <b>Миры друзей</b>
+            </button>
+
+            <button id="hero-host-world-btn" class="lchip" type="button">
+              <svg class="px-icon" width="15" height="15" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-users" /></svg>
+              <b>Позвать друга</b>
+            </button>
+
+            <button id="hero-pose-btn" class="lchip lchip-pose" type="button" title="Сменить 3D-позу персонажа (или двойной клик по Стиву)">
+              <b id="hero-pose-label">✦ Дэб</b>
+            </button>
+          </div>
+        </div>
+
+        <div class="dock-anchor">
+          <div id="dock-pack-popover" class="dock-popover px-box hidden">
+            <div class="popover-head">
+              <span>Быстрая смена сборки</span>
+              <button id="dock-open-library-btn" class="popover-lib-link" type="button">Открыть библиотеку →</button>
+            </div>
+            <div id="dock-popover-list" class="popover-list"></div>
+          </div>
+
+          <div class="launch-dock lobby-row">
+            <!-- Left Cosmic Modpack Banner -->
+            <div id="selected-pack-card" class="dock-pack-card lobby-mode-card">
+              <div id="dock-pack-icon" class="dock-pack-icon lobby-mode-art" title="Нажмите, чтобы сменить сборку">
+                <img id="dock-pack-img" src="/static/assets/pack_default.png" alt="" />
+                <span id="dock-pack-letter" class="hidden">S</span>
+                <span id="dock-source-tag" class="source-tag">👑 Stellaria</span>
+              </div>
+
+              <div class="dock-pack-body lobby-mode-body">
+                <div class="dock-eyebrow lobby-mode-lab">СЕГОДНЯ ИГРАЕМ</div>
+                <b id="dock-pack-name" class="dock-pack-name">Нет сборок</b>
+                <div id="dock-pack-meta" class="dock-pack-meta">Добавьте сборку в веб-админке</div>
+                <div class="dock-change-row">
+                  <button id="dock-change-pack-btn" class="dock-change-link" type="button">Сменить сборку ▸</button>
+                  <span class="dock-status-sep">·</span>
+                  <span id="dock-status-line" class="dock-status-inline">✓ Готово</span>
+                  <span id="progress-pct" class="dock-pct hidden">0%</span>
+                </div>
+              </div>
+
+              <div class="dock-progress-track">
+                <div id="progress-bar" class="dock-progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Right Primary Play Slab -->
+            <div class="play-col">
+              <button id="main-play-btn" class="px-play-huge" type="button">
+                <svg class="px-icon play-tri" width="28" height="28" viewBox="0 0 12 12" shape-rendering="crispEdges">
+                  <use href="#px-play" />
+                </svg>
+                <div class="play-text-wrap">
+                  <span id="main-play-label" class="play-main">Играть</span>
+                  <div class="play-sub-row">
+                    <span id="play-sub-label" class="play-sub">Авто-Java</span>
+                    <span class="play-mini-meter"><i id="play-mini-fill"></i></span>
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      <!-- Bottom-Right Corner Utility Cluster (RAM + Folder, matching Millida corner button) -->
+      <div class="lobby-corner-tools">
+        <button id="dock-ram-btn" class="corner-chip" type="button" title="Настроить выделенную память ОЗУ">
+          <svg class="px-icon" width="15" height="15" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-ram" /></svg>
+          <strong id="dock-ram-label">4.0 ГБ</strong>
+        </button>
+        <button id="tile-folder" class="corner-square" type="button" title="Открыть папку текущей сборки">
+          <svg class="px-icon" width="20" height="20" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-folder" /></svg>
+        </button>
+      </div>
+    </main>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- FULL-SCREEN VIEW 1: SKIN WARDROBE & CATALOG               -->
+  <!-- ========================================================= -->
+  <section id="view-skin" class="full-view hidden">
+    <header class="topbar view-topbar">
+      <span class="tb-back-wrap">
+        <button class="tb-back back-to-lobby-btn" type="button">
+          <svg class="px-icon" width="18" height="18" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-chev-l" /></svg>
+          Лобби
+        </button>
+      </span>
+      <div class="view-heading">
+        <h2>Гардероб и 3D-Каталог</h2>
+        <span class="meta-text">Объёмные 3D-слои скинов и плащей Stellaria</span>
+      </div>
+      <div class="tb-right">
+        <button id="top-nick-lookup-btn" class="mc-btn mc-btn-dark btn-sm" type="button">
+          <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-download" /></svg>
+          Импорт по нику
+        </button>
+        <button id="top-upload-skin-btn" class="mc-btn mc-btn-emerald btn-sm" type="button">
+          <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-upload" /></svg>
+          Загрузить скин
+        </button>
+      </div>
+    </header>
+
+    <div class="wardrobe-layout">
+      <!-- Left 3D WebGL Pedestal with Cosmic Sunburst Stage -->
+      <div class="wardrobe-pedestal px-box">
+        <div class="wardrobe-stage-box">
+          <div class="wardrobe-sunburst" aria-hidden="true"></div>
+          <canvas id="wardrobe-3d-canvas" width="340" height="390"></canvas>
+        </div>
+
+        <div id="wardrobe-preview-banner" class="preview-apply-bar hidden">
+          <div>
+            <div class="meta-text">Примерка:</div>
+            <strong id="wardrobe-preview-label">Скин</strong>
+          </div>
+          <div class="row-actions">
+            <button id="apply-preview-btn" class="mc-btn mc-btn-emerald btn-sm" type="button">✓ Надеть</button>
+            <button id="cancel-preview-btn" class="mc-btn mc-btn-dark btn-xs" type="button">✕</button>
+          </div>
+        </div>
+
+        <div class="pose-grid">
+          <button id="pose-idle-btn" class="mc-btn mc-btn-dark btn-xs active" type="button">Стоит</button>
+          <button id="pose-hero-btn" class="mc-btn mc-btn-dark btn-xs" type="button">Дэб</button>
+          <button id="pose-walk-btn" class="mc-btn mc-btn-dark btn-xs" type="button">Ходьба</button>
+          <button id="pose-wave-btn" class="mc-btn mc-btn-dark btn-xs" type="button">Привет</button>
+          <button id="skin-back-btn" class="mc-btn mc-btn-dark btn-xs" type="button">↻ Спина</button>
+        </div>
+
+        <div class="model-switch">
+          <label class="radio-card">
+            <input type="radio" name="skin-model" value="classic" checked />
+            <span>Classic (4px)</span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="skin-model" value="slim" />
+            <span>Slim (3px)</span>
+          </label>
+        </div>
+
+        <div class="row-actions">
+          <button id="reset-skin-btn" class="mc-btn mc-btn-dark btn-sm" type="button" style="flex:1;">Сбросить скин</button>
+          <button id="remove-cape-btn" class="mc-btn mc-btn-dark btn-sm" type="button" style="flex:1;">Убрать плащ</button>
+        </div>
+      </div>
+
+      <!-- Right Catalog Panel (Millida Square Slot Tabs) -->
+      <div class="wardrobe-catalog px-box">
+        <div class="subtabs-bar ch-secs">
+          <button class="wardrobe-tab ch-slot active" data-wtab="skins" type="button">
+            <span class="ch-slot-art"><svg class="px-icon" width="28" height="28" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-skin" /></svg></span>
+            <span class="ch-slot-name">Скины (16)</span>
+          </button>
+          <button class="wardrobe-tab ch-slot" data-wtab="capes" type="button">
+            <span class="ch-slot-art"><svg class="px-icon" width="28" height="28" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-cape" /></svg></span>
+            <span class="ch-slot-name">Плащи (10)</span>
+          </button>
+          <button class="wardrobe-tab ch-slot" data-wtab="nick" type="button">
+            <span class="ch-slot-art"><svg class="px-icon" width="28" height="28" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-nick" /></svg></span>
+            <span class="ch-slot-name">По нику</span>
+          </button>
+          <button class="wardrobe-tab ch-slot" data-wtab="upload" type="button">
+            <span class="ch-slot-art"><svg class="px-icon" width="28" height="28" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-upload" /></svg></span>
+            <span class="ch-slot-name">Свой PNG</span>
+          </button>
+        </div>
+
+        <!-- Subtab 1: Skins Catalog -->
+        <div id="wtab-skins" class="wtab-panel active">
+          <div class="filter-pills">
+            <button class="filter-pill active" data-cat="all" type="button">Все (16)</button>
+            <button class="filter-pill" data-cat="stellaria" type="button">Космос</button>
+            <button class="filter-pill" data-cat="fantasy" type="button">Фэнтези</button>
+            <button class="filter-pill" data-cat="modern" type="button">Стритвир</button>
+            <button class="filter-pill" data-cat="mobs" type="button">Классика и Мобы</button>
+          </div>
+          <div id="catalog-skins-grid" class="catalog-grid"></div>
+        </div>
+
+        <!-- Subtab 2: Nickname Lookup -->
+        <div id="wtab-nick" class="wtab-panel">
+          <div class="block-box stack">
+            <h4>Найти скин игрока Mojang / Ely.by</h4>
+            <p class="meta-text">Введи любой лицензионный ник или ник с Ely.by — лаунчер скачает скин и покажет все его 3D-слои!</p>
+            <div class="inline-field">
+              <input type="text" id="nick-search-input" class="mc-input" placeholder="Например: Technoblade, Dream, Notch, jeb_" />
+              <button id="nick-search-btn" class="mc-btn mc-btn-emerald" type="button">Найти</button>
+            </div>
+            <div class="nick-chips">
+              <span class="meta-text">Популярные:</span>
+              <button type="button" class="nick-chip" data-nick="Technoblade">Technoblade</button>
+              <button type="button" class="nick-chip" data-nick="Notch">Notch</button>
+              <button type="button" class="nick-chip" data-nick="jeb_">jeb_</button>
+              <button type="button" class="nick-chip" data-nick="Dream">Dream</button>
+            </div>
+          </div>
+
+          <div id="nick-result-box" class="block-box nick-result hidden">
+            <canvas id="nick-res-canvas" class="nick-res-canvas" width="64" height="128"></canvas>
+            <div class="stack" style="flex:1;">
+              <h4 id="nick-res-name">Игрок</h4>
+              <div id="nick-res-meta" class="meta-text">Mojang · classic</div>
+              <div class="row-actions">
+                <button id="nick-try-btn" class="mc-btn mc-btn-dark btn-sm" type="button">Примерить в 3D</button>
+                <button id="nick-apply-btn" class="mc-btn mc-btn-emerald btn-sm" type="button">✓ Надеть этот скин</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab 3: Capes Catalog -->
+        <div id="wtab-capes" class="wtab-panel">
+          <div id="catalog-capes-grid" class="catalog-grid"></div>
+        </div>
+
+        <!-- Subtab 4: Upload PNG -->
+        <div id="wtab-upload" class="wtab-panel">
+          <div class="upload-two-col">
+            <div id="skin-drop-zone" class="drop-area">
+              <h4>Загрузить свой скин (.png)</h4>
+              <p class="meta-text">Поддерживаются форматы 64×64, 64×32 и HD (128×128, 256×256, 512×512). Второй слой автоматически станет объёмным 3D!</p>
+              <input type="file" id="skin-file-input" class="hidden" accept=".png" />
+              <button type="button" id="pick-skin-btn" class="mc-btn mc-btn-emerald">Выбрать PNG скина</button>
+            </div>
+
+            <div id="cape-drop-zone" class="drop-area">
+              <h4>Загрузить свой плащ (.png)</h4>
+              <p class="meta-text">Стандартный размер 64×32 или HD плащ 2:1. Перетащи файл сюда или выбери на ПК.</p>
+              <input type="file" id="cape-file-input" class="hidden" accept=".png" />
+              <button type="button" id="pick-cape-btn" class="mc-btn mc-btn-dark">Выбрать PNG плаща</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- FULL-SCREEN VIEW 2: MODPACKS LIBRARY (Millida Topbar Tabs) -->
+  <!-- ========================================================= -->
+  <section id="view-modpacks" class="full-view hidden">
+    <header class="topbar view-topbar has-tabs">
+      <span class="tb-back-wrap">
+        <button class="tb-back back-to-lobby-btn" type="button">
+          <svg class="px-icon" width="18" height="18" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-chev-l" /></svg>
+          Лобби
+        </button>
+      </span>
+
+      <div class="tb-tabs" role="tablist" aria-label="Сборки">
+        <button id="hub-tab-library" role="tab" aria-selected="true" class="mc-btn tb-tab active" type="button">
+          <svg class="px-icon" width="20" height="20" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-library" /></svg>
+          Библиотека
+        </button>
+        <button id="hub-tab-mods" role="tab" aria-selected="false" class="mc-btn tb-tab" type="button">
+          <svg class="px-icon" width="20" height="20" viewBox="0 0 16 16" shape-rendering="crispEdges"><use href="#px-ws-catalog" /></svg>
+          Состав сборки
+        </button>
+      </div>
+
+      <div class="tb-right">
+        <button id="refresh-packs-btn" class="mc-btn mc-btn-dark btn-sm" type="button">
+          <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-refresh" /></svg>
+          Обновить
+        </button>
+      </div>
+    </header>
+
+    <div class="modpacks-split">
+      <div id="modpacks-grid" class="packs-sidebar-list"></div>
+
+      <div class="pack-detail-pane px-box">
+        <div id="pack-detail-empty" class="meta-text">Выбери сборку слева, чтобы посмотреть её моды и статистику.</div>
+
+        <div id="pack-detail-panel" class="stack hidden">
+          <div class="detail-hero">
+            <div id="detail-cover" class="detail-cover">S</div>
+            <div class="detail-hero-info">
+              <h2 id="detail-name">Сборка</h2>
+              <p id="detail-desc" class="meta-text"></p>
+              <div id="detail-badges" class="badges"></div>
+            </div>
+          </div>
+
+          <div class="row-actions">
+            <button id="detail-play-btn" class="mc-btn mc-btn-emerald" type="button">▶ Играть</button>
+            <button id="detail-select-btn" class="mc-btn mc-btn-gold" type="button">✓ Выбрать для лобби</button>
+            <button id="detail-sync-btn" class="mc-btn mc-btn-dark" type="button">↻ Проверить обновления</button>
+            <button id="detail-folder-btn" class="mc-btn mc-btn-dark" type="button">📁 Папка сборки</button>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-box"><span class="meta-text">Всего файлов</span><strong id="detail-stat-files">0</strong></div>
+            <div class="stat-box"><span class="meta-text">Модов (.jar)</span><strong id="detail-stat-mods">0</strong></div>
+            <div class="stat-box"><span class="meta-text">Твои миры</span><strong id="detail-stat-worlds">0</strong></div>
+            <div class="stat-box"><span class="meta-text">Скриншоты</span><strong id="detail-stat-shots">0</strong></div>
+          </div>
+
+          <div class="mods-list-header">
+            <h4>Состав сборки (моды и файлы)</h4>
+            <input type="text" id="pack-mods-search" class="mc-input" placeholder="Поиск мода..." style="max-width:260px;" />
+          </div>
+          <div id="pack-mods-list" class="mods-scroll-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- FULL-SCREEN VIEW 3: LAN MULTIPLAYER (Millida Server Hero) -->
+  <!-- ========================================================= -->
+  <section id="view-lan" class="full-view hidden">
+    <header class="topbar view-topbar">
+      <span class="tb-back-wrap">
+        <button class="tb-back back-to-lobby-btn" type="button">
+          <svg class="px-icon" width="18" height="18" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-chev-l" /></svg>
+          Лобби
+        </button>
+      </span>
+      <div class="view-heading">
+        <h2>Орбитальная сеть (LAN)</h2>
+        <span class="meta-text">Встроенный туннель без Hamachi и Radmin VPN — работает на любых версиях</span>
+      </div>
+      <div class="tb-right">
+        <button id="refresh-rooms-btn" class="mc-btn mc-btn-dark btn-sm" type="button">
+          <svg class="px-icon" width="14" height="14" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-refresh" /></svg>
+          Обновить
+        </button>
+      </div>
+    </header>
+
+    <!-- Cosmic Orbit Hero + 2x2 Segmented KPI Cards (inspired by _ref/server.png) -->
+    <div class="lan-hero-wrap">
+      <div class="lan-hero-main">
+        <div class="lan-hero-status">
+          <span class="lan-status-dot"></span>
+          <b>Stellaria Relay</b>
+          <span class="lan-status-sep">|</span>
+          <span id="lan-hero-proto">WebSocket Tunnel</span>
+        </div>
+        <h3 id="lan-hero-title">Игра с друзьями</h3>
+        <div class="lan-hero-addr">
+          <code id="lan-hero-addr-text">127.0.0.1:25565</code>
+        </div>
+      </div>
+      <div class="lan-kpi-grid">
+        <div class="lan-kpi-card">
+          <div class="lan-kpi-val"><b id="lan-kpi-rooms">0</b><span>/ 8</span></div>
+          <div class="lan-kpi-lbl">Миров онлайн</div>
+          <div id="lan-kpi-rooms-bar" class="px-seg-bar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="lan-kpi-card">
+          <div class="lan-kpi-val"><b id="lan-kpi-tunnel">Готов</b></div>
+          <div class="lan-kpi-lbl">Статус туннеля</div>
+          <div id="lan-kpi-tunnel-bar" class="px-seg-bar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="lan-kpi-card">
+          <div class="lan-kpi-val"><b id="lan-kpi-port">—</b></div>
+          <div class="lan-kpi-lbl">Порт мира</div>
+          <div id="lan-kpi-port-bar" class="px-seg-bar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="lan-kpi-card">
+          <div class="lan-kpi-val"><b id="lan-kpi-pack">Авто</b></div>
+          <div class="lan-kpi-lbl">Активная сборка</div>
+          <div id="lan-kpi-pack-bar" class="px-seg-bar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="detected-lan-banner" class="lan-banner hidden">
+      <div>
+        <strong>Обнаружен открытый мир в Minecraft!</strong>
+        <span class="meta-text"> · Локальный порт: <code id="detected-port-banner-val">25565</code></span>
+      </div>
+      <button id="banner-share-lan-btn" class="mc-btn mc-btn-emerald btn-sm" type="button">Поделиться с друзьями</button>
+    </div>
+
+    <div class="lan-full-grid">
+      <div class="px-box pad-panel stack">
+        <h3>Миры друзей онлайн</h3>
+        <div id="guest-active-box" class="active-tunnel-box cyan hidden">
+          <div><strong>Подключено к миру: <span id="guest-room-title"></span></strong></div>
+          <div class="copy-row">
+            <span>Локальный адрес: <code id="guest-local-addr">127.0.0.1:0</code></span>
+            <button id="copy-guest-addr-btn" class="mc-btn mc-btn-dark btn-xs" type="button">Копировать</button>
+          </div>
+          <div class="meta-text">Мир автоматически виден в игре: «Сетевая игра → Локальная сеть».</div>
+          <div class="row-actions">
+            <button id="quick-launch-room-btn" class="mc-btn mc-btn-emerald btn-sm" type="button">▶ Запустить и войти</button>
+            <button id="leave-room-btn" class="mc-btn mc-btn-dark btn-sm" type="button">Отключиться</button>
+          </div>
+        </div>
+        <div id="rooms-list" class="rooms-stack"></div>
+      </div>
+
+      <div class="px-box pad-panel stack">
+        <h3>Позвать друзей в свой мир</h3>
+        <div class="steps-mini">
+          <div class="step-chip">1. Запусти одиночный мир</div>
+          <div class="step-chip">2. Esc → Открыть для сети</div>
+          <div class="step-chip">3. Введи порт ниже</div>
+        </div>
+
+        <label class="field">
+          <span>Название комнаты</span>
+          <input type="text" id="host-room-name" class="mc-input" placeholder="Выживание с друзьями" />
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>Порт мира из чата</span>
+            <input type="number" id="host-port-input" class="mc-input" placeholder="25565" min="1" max="65535" />
+          </label>
+          <label class="field">
+            <span>Сборка комнаты</span>
+            <select id="host-pack-select" class="mc-input"></select>
+          </label>
+        </div>
+
+        <div id="host-active-box" class="active-tunnel-box hidden">
+          <div>Мир открыт для друзей! Комната: <strong id="host-active-name"></strong></div>
+          <div class="meta-text">Транслируется локальный порт: <code id="host-active-port"></code></div>
+        </div>
+
+        <div class="row-actions">
+          <button id="host-start-btn" class="mc-btn mc-btn-emerald" type="button">Открыть доступ друзьям</button>
+          <button id="host-stop-btn" class="mc-btn mc-btn-danger hidden" type="button">Закрыть доступ</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- FULL-SCREEN VIEW 4: SETTINGS & SYSTEM                     -->
+  <!-- ========================================================= -->
+  <section id="view-settings" class="full-view hidden">
+    <header class="topbar view-topbar">
+      <span class="tb-back-wrap">
+        <button class="tb-back back-to-lobby-btn" type="button">
+          <svg class="px-icon" width="18" height="18" viewBox="0 0 12 12" shape-rendering="crispEdges"><use href="#px-chev-l" /></svg>
+          Лобби
+        </button>
+      </span>
+      <div class="view-heading">
+        <h2>Настройки и Система</h2>
+        <span class="meta-text">Память ОЗУ, параметры Java и подключение к серверу Stellaria</span>
+      </div>
+      <div class="view-topbar-spacer"></div>
+    </header>
+
+    <form id="settings-form" class="settings-full-grid">
+      <div class="px-box pad-panel stack">
+        <div class="row-between">
+          <h3>Память и Java</h3>
+          <span class="badge gold">На ПК: <strong id="sys-total-ram">...</strong></span>
+        </div>
+
+        <label class="field">
+          <span>Выделено для Minecraft: <strong id="ram-value-label">4096 МБ (4.0 ГБ)</strong></span>
+          <input type="range" id="set-ram-range" min="1024" max="16384" step="512" value="4096" />
+        </label>
+
+        <div id="ram-segments-bar" class="px-seg-bar lg" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        </div>
+
+        <div class="row-actions">
+          <button type="button" class="mc-btn mc-btn-dark btn-xs ram-preset-btn" data-ram="4096">4 ГБ</button>
+          <button type="button" class="mc-btn mc-btn-dark btn-xs ram-preset-btn" data-ram="6144">6 ГБ</button>
+          <button type="button" class="mc-btn mc-btn-dark btn-xs ram-preset-btn" data-ram="8192">8 ГБ</button>
+          <button type="button" class="mc-btn mc-btn-dark btn-xs ram-preset-btn" data-ram="12288">12 ГБ</button>
+        </div>
+
+        <label class="field">
+          <span>Аргументы JVM</span>
+          <div class="inline-field">
+            <input type="text" id="set-jvm-args" class="mc-input" placeholder="-XX:+UseG1GC" />
+            <button type="button" id="apply-g1gc-btn" class="mc-btn mc-btn-dark btn-sm">Оптим. G1GC</button>
+          </div>
+        </label>
+
+        <label class="field">
+          <span>Свой путь к javaw.exe (пусто = авто-установка нужной Java)</span>
+          <input type="text" id="set-java-override" class="mc-input" placeholder="Автоматически" />
+        </label>
+      </div>
+
+      <div class="px-box pad-panel stack">
+        <div class="row-between">
+          <h3>Сервер и Локальная сеть</h3>
+          <span id="server-ping-badge" class="badge cyan">Проверка...</span>
+        </div>
+
+        <label class="field">
+          <span>URL сервера Stellaria</span>
+          <div class="inline-field">
+            <input type="text" id="set-server-url" class="mc-input" />
+            <button type="button" id="test-server-btn" class="mc-btn mc-btn-dark btn-sm">Пинг</button>
+          </div>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="set-auto-lan" />
+          <span>Автоматически открывать комнату при нажатии «Открыть для сети» в игре</span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="set-lan-broadcast" checked />
+          <span>Показывать миры друзей в «Сетевой игре (LAN)» Minecraft</span>
+        </label>
+
+        <div class="block-box inline-field">
+          <span class="meta-text" style="flex:1;">Папка данных: <code id="set-data-dir"></code></span>
+          <button type="button" id="open-data-dir-btn" class="mc-btn mc-btn-dark btn-sm">Открыть папку</button>
+        </div>
+
+        <button type="submit" class="mc-btn mc-btn-emerald" style="margin-top:auto;">✓ Сохранить настройки</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- News Full Reader Modal -->
+  <div id="news-modal" class="modal-backdrop hidden">
+    <div class="modal-window modal-narrow px-box">
+      <div class="modal-header">
+        <div>
+          <div class="row-actions" style="margin-bottom:6px;">
+            <span id="news-modal-tag" class="badge gold">ОБНОВЛЕНИЕ</span>
+            <span id="news-modal-date" class="meta-text"></span>
+          </div>
+          <h3 id="news-modal-title">Новость</h3>
+        </div>
+        <button id="close-news-modal" class="mc-btn mc-btn-dark btn-sm" type="button">✕</button>
+      </div>
+      <div id="news-modal-body" class="news-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Console Modal -->
+  <div id="console-modal" class="modal-backdrop hidden">
+    <div class="modal-window px-box">
+      <div class="modal-header">
+        <div>
+          <h3>Консоль Minecraft</h3>
+          <div class="meta-text">Логи запуска игры и обнаружения локальных портов</div>
+        </div>
+        <div class="row-actions">
+          <button id="stop-game-btn" class="mc-btn mc-btn-danger btn-sm hidden" type="button">■ Остановить игру</button>
+          <button id="clear-console-btn" class="mc-btn mc-btn-dark btn-sm" type="button">Очистить</button>
+          <button id="close-console-modal" class="mc-btn mc-btn-dark btn-sm" type="button">✕</button>
+        </div>
+      </div>
+      <pre id="console-output" class="console-output"></pre>
+    </div>
+  </div>
+
+  <div id="toast" class="toast px-box-sm hidden"></div>
+
+  <script src="/static/vendor/skinview3d.bundle.js"></script>
+  <script src="/static/px-icons.js?v=4"></script>
+  <script src="/static/skin3d.js?v=4"></script>
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>

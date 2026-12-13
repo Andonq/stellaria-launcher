@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stellaria Admin — Панель управления</title>
+  <link rel="stylesheet" href="/admin/static/admin.css" />
+</head>
+<body>
+  <div class="cosmos-bg"></div>
+
+  <!-- Login Overlay -->
+  <div id="login-screen" class="login-screen">
+    <div class="login-card glass">
+      <div class="brand-row">
+        <div class="brand-icon">
+          <svg viewBox="0 0 36 36" fill="none">
+            <circle cx="18" cy="18" r="15" stroke="url(#grad1)" stroke-width="2" stroke-dasharray="4 3"/>
+            <path d="M18 6L20.8 14.2L29 17L20.8 19.8L18 28L15.2 19.8L7 17L15.2 14.2L18 6Z" fill="url(#grad1)"/>
+            <defs>
+              <linearGradient id="grad1" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#8B5CF6"/>
+                <stop offset="1" stop-color="#06B6D4"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div>
+          <h1>Stellaria Admin</h1>
+          <p class="muted">Управление сборками, игроками и LAN-сервером</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="stack">
+        <label>
+          <span>Логин администратора</span>
+          <input type="text" id="login-user" value="admin" required autocomplete="username" />
+        </label>
+        <label>
+          <span>Пароль</span>
+          <input type="password" id="login-pass" placeholder="••••••••" required autocomplete="current-password" />
+        </label>
+        <div id="login-error" class="error-box hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Войти в панель</button>
+        <p class="hint-text">По умолчанию для локального теста: <code>admin</code> / <code>stellaria</code></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar glass">
+      <div class="brand-row compact">
+        <div class="brand-icon small">
+          <svg viewBox="0 0 36 36" fill="none">
+            <circle cx="18" cy="18" r="15" stroke="url(#grad2)" stroke-width="2"/>
+            <path d="M18 7L20.5 14.5L28 17L20.5 19.5L18 27L15.5 19.5L8 17L15.5 14.5L18 7Z" fill="url(#grad2)"/>
+            <defs>
+              <linearGradient id="grad2" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#8B5CF6"/>
+                <stop offset="1" stop-color="#06B6D4"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Stellaria</div>
+          <div class="brand-sub">Admin Console</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" data-tab="modpacks">📦 Сборки</button>
+        <button class="nav-btn" data-tab="news">📰 Новости лаунчера</button>
+        <button class="nav-btn" data-tab="users">👤 Игроки и скины</button>
+        <button class="nav-btn" data-tab="invites">🎟️ Инвайт-коды</button>
+        <button class="nav-btn" data-tab="rooms">🌐 Локальная игра</button>
+        <button class="nav-btn" data-tab="settings">⚙️ Настройки и Деплой</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-pill">
+          <span class="dot-online"></span>
+          <span id="admin-name-label">admin</span>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">Выйти</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <!-- Tab: Modpacks -->
+      <section id="tab-modpacks" class="tab-panel active">
+        <header class="page-header">
+          <div>
+            <h2>Сборки Minecraft</h2>
+            <p class="muted">Создавайте сборки и загружайте моды — друзья получат обновления автоматически</p>
+          </div>
+          <div class="header-actions">
+            <button id="import-ext-btn" class="btn btn-ghost">🔗 Привязать Modrinth / CurseForge</button>
+            <button id="new-pack-btn" class="btn btn-primary">+ Создать сборку</button>
+          </div>
+        </header>
+
+        <div id="modpacks-grid" class="packs-grid"></div>
+      </section>
+
+      <!-- Tab: News & Changelog -->
+      <section id="tab-news" class="tab-panel">
+        <header class="page-header">
+          <div>
+            <h2>Новости и список изменений</h2>
+            <p class="muted">Всё, что вы опубликуете здесь, сразу появится справа в главном меню лаунчера у друзей</p>
+          </div>
+          <button id="refresh-news-btn" class="btn btn-ghost">↻ Обновить</button>
+        </header>
+
+        <div class="settings-grid">
+          <form id="news-form" class="glass card-box stack">
+            <h3 id="news-form-heading">Новая запись</h3>
+            <input type="hidden" id="news-edit-id" value="" />
+            <div class="grid-2">
+              <label>
+                <span>Рубрика / Тег</span>
+                <select id="news-tag">
+                  <option value="ОБНОВЛЕНИЕ">ОБНОВЛЕНИЕ</option>
+                  <option value="СБОРКА">СБОРКА</option>
+                  <option value="СЕРВЕР">СЕРВЕР</option>
+                  <option value="ВАЖНО">ВАЖНО</option>
+                  <option value="ИНФО">ИНФО</option>
+                </select>
+              </label>
+              <label class="toggle-inline" style="align-self:end; padding-bottom:10px;">
+                <input type="checkbox" id="news-pinned" />
+                <span>📌 Закрепить наверху</span>
+              </label>
+            </div>
+            <label>
+              <span>Заголовок</span>
+              <input type="text" id="news-title" placeholder="Например: Обновили сборку до 2.1!" required />
+            </label>
+            <label>
+              <span>Текст новости / список изменений</span>
+              <textarea id="news-body" rows="5" placeholder="• Добавили Create и новые шейдеры&#10;• Исправили вылеты..."></textarea>
+            </label>
+            <div class="upload-row">
+              <button type="submit" id="news-submit-btn" class="btn btn-primary">Опубликовать в лаунчер</button>
+              <button type="button" id="news-cancel-edit-btn" class="btn btn-ghost hidden">Отмена</button>
+            </div>
+          </form>
+
+          <div class="stack" id="admin-news-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab: Users -->
+      <section id="tab-users" class="tab-panel">
+        <header class="page-header">
+          <div>
+            <h2>Игроки и скины</h2>
+            <p class="muted">Все аккаунты Stellaria, загруженные скины и управление доступом</p>
+          </div>
+          <button id="refresh-users-btn" class="btn btn-ghost">↻ Обновить</button>
+        </header>
+        <div class="glass table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Игрок</th>
+                <th>UUID</th>
+                <th>Модель</th>
+                <th>Статус</th>
+                <th>Действия</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Invites -->
+      <section id="tab-invites" class="tab-panel">
+        <header class="page-header">
+          <div>
+            <h2>Инвайт-коды</h2>
+            <p class="muted">Раздавайте коды друзьям для регистрации в лаунчере</p>
+          </div>
+          <div class="header-actions">
+            <label class="toggle-inline glass">
+              <input type="checkbox" id="require-invite-toggle" />
+              <span>Требовать инвайт при регистрации</span>
+            </label>
+          </div>
+        </header>
+
+        <form id="create-invite-form" class="glass invite-form">
+          <input type="text" id="invite-code-input" placeholder="Свой код (пусто = авто)" />
+          <input type="number" id="invite-uses-input" value="10" min="1" max="999" title="Макс. использований" />
+          <input type="text" id="invite-note-input" placeholder="Заметка (напр. Для друзей)" />
+          <button type="submit" class="btn btn-primary">Создать код</button>
+        </form>
+
+        <div class="glass table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Код</th>
+                <th>Использовано</th>
+                <th>Заметка</th>
+                <th>Действия</th>
+              </tr>
+            </thead>
+            <tbody id="invites-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: LAN Rooms -->
+      <section id="tab-rooms" class="tab-panel">
+        <header class="page-header">
+          <div>
+            <h2>Активные LAN-комнаты</h2>
+            <p class="muted">Миры, которыми друзья прямо сейчас делятся через встроенный туннель</p>
+          </div>
+          <button id="refresh-rooms-btn" class="btn btn-ghost">↻ Обновить</button>
+        </header>
+        <div id="rooms-list" class="rooms-list"></div>
+      </section>
+
+      <!-- Tab: Settings & Deploy -->
+      <section id="tab-settings" class="tab-panel">
+        <header class="page-header">
+          <div>
+            <h2>Настройки сервера и деплой на VPS</h2>
+            <p class="muted">Переключение между локальным тестом и публичным сервером</p>
+          </div>
+        </header>
+
+        <div class="settings-grid">
+          <form id="settings-form" class="glass card-box stack">
+            <h3>Основные настройки</h3>
+            <label>
+              <span>Название проекта</span>
+              <input type="text" id="set-server-name" required />
+            </label>
+            <label>
+              <span>Публичный URL сервера (используется для ссылок на скины)</span>
+              <input type="text" id="set-public-url" placeholder="http://127.0.0.1:8765" required />
+            </label>
+            <label>
+              <span>CurseForge API Key (нужен для привязки сборок с CurseForge; для Modrinth ключ не нужен)</span>
+              <input type="password" id="set-cf-key" placeholder="$2a$10$... (получить на console.curseforge.com)" autocomplete="off" />
+            </label>
+            <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+            <div id="settings-status" class="muted"></div>
+          </form>
+
+          <div class="glass card-box stack">
+            <h3>Как вынести сервер на VPS позже</h3>
+            <ol class="deploy-steps">
+              <li>Скопируйте папку <code>server/</code> на ваш VPS (Ubuntu/Debian).</li>
+              <li>Установите зависимости: <code>pip install -r server/requirements.txt</code>.</li>
+              <li>Запустите с вашим доменом или IP:<br/>
+                <code>STELLARIA_PUBLIC_URL=http://ВАШ_IP:8765 uvicorn server.main:app --host 0.0.0.0 --port 8765</code>
+              </li>
+              <li>В лаунчере у друзей укажите этот URL в Настройках — все сборки, скины и LAN-комнаты заработают через интернет без VPN!</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Create/Edit Modpack Modal -->
+  <div id="pack-modal" class="modal-backdrop hidden">
+    <div class="modal glass">
+      <div class="modal-header">
+        <h3 id="pack-modal-title">Новая сборка</h3>
+        <button class="icon-btn" id="close-pack-modal">✕</button>
+      </div>
+      <form id="pack-form" class="stack">
+        <input type="hidden" id="pack-edit-id" />
+        <input type="hidden" id="pack-avatar-cleared" value="0" />
+        <div class="avatar-picker-row">
+          <div id="pack-avatar-preview" class="avatar-preview">S</div>
+          <div class="stack" style="flex:1; gap:8px;">
+            <label>
+              <span>Аватарка сборки (PNG / JPG / WEBP)</span>
+              <input type="file" id="pack-avatar-file" accept=".png,.jpg,.jpeg,.webp" />
+            </label>
+            <div class="upload-row">
+              <input type="text" id="pack-avatar-url" placeholder="...или вставьте URL картинки" />
+              <button type="button" class="btn btn-ghost btn-sm" id="pack-avatar-clear">Убрать</button>
+            </div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>Название</span>
+            <input type="text" id="pack-name" placeholder="Stellaria Magic" required />
+          </label>
+          <label>
+            <span>Slug (папка в лаунчере)</span>
+            <input type="text" id="pack-slug" placeholder="stellaria-magic" required />
+          </label>
+        </div>
+        <label>
+          <span>Описание</span>
+          <textarea id="pack-desc" rows="2" placeholder="Кратко о модах и цели сборки..."></textarea>
+        </label>
+        <div class="grid-3">
+          <label>
+            <span>Версия Minecraft</span>
+            <input type="text" id="pack-mc" placeholder="1.20.1" required />
+          </label>
+          <label>
+            <span>Загрузчик</span>
+            <select id="pack-loader">
+              <option value="fabric">Fabric</option>
+              <option value="forge">Forge</option>
+              <option value="neoforge">NeoForge</option>
+              <option value="quilt">Quilt</option>
+              <option value="vanilla">Vanilla</option>
+            </select>
+          </label>
+          <label>
+            <span>Версия загрузчика</span>
+            <input type="text" id="pack-loader-ver" placeholder="авто (если пусто)" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>Встроенный LAN-мод (слой 2)</span>
+            <select id="pack-lan-mod">
+              <option value="e4mc">e4mc (рекомендуется)</option>
+              <option value="world-host">World Host</option>
+              <option value="none">Только туннель Stellaria</option>
+            </select>
+          </label>
+          <label>
+            <span>Рекомендуемая RAM (МБ)</span>
+            <input type="number" id="pack-ram" value="4096" min="1024" max="32768" step="512" />
+          </label>
+        </div>
+        <label class="toggle-inline">
+          <input type="checkbox" id="pack-published" checked />
+          <span>Показывать сборку друзьям в лаунчере</span>
+        </label>
+        <div id="pack-form-error" class="error-box hidden"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="cancel-pack-modal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Files Drawer -->
+  <div id="files-drawer" class="drawer-backdrop hidden">
+    <div class="drawer glass">
+      <div class="modal-header">
+        <div>
+          <h3 id="drawer-pack-name">Файлы сборки</h3>
+          <div id="drawer-pack-meta" class="muted"></div>
+        </div>
+        <button class="icon-btn" id="close-drawer">✕</button>
+      </div>
+
+      <div class="drawer-controls">
+        <div class="upload-box" id="zip-dropzone">
+          <div class="upload-title">📦 Загрузить архив сборки (.zip или .mrpack — mods/, config/, resourcepacks/...)</div>
+          <div class="upload-row">
+            <input type="file" id="zip-file-input" accept=".zip,.mrpack" />
+            <label class="toggle-inline">
+              <input type="checkbox" id="zip-replace-check" />
+              <span>Очистить старые файлы</span>
+            </label>
+            <button id="upload-zip-btn" class="btn btn-primary btn-sm">Загрузить ZIP</button>
+          </div>
+        </div>
+
+        <div class="upload-box">
+          <div class="upload-title">➕ Добавить отдельные моды / файлы</div>
+          <div class="upload-row">
+            <select id="files-subdir">
+              <option value="mods">mods/</option>
+              <option value="config">config/</option>
+              <option value="resourcepacks">resourcepacks/</option>
+              <option value="shaderpacks">shaderpacks/</option>
+              <option value="">Корень сборки</option>
+            </select>
+            <input type="file" id="single-files-input" multiple />
+            <button id="upload-files-btn" class="btn btn-primary btn-sm">Добавить</button>
+          </div>
+        </div>
+
+        <div class="upload-box compact">
+          <div class="upload-row">
+            <span>🖼️ Аватарка сборки:</span>
+            <input type="file" id="pack-icon-input" accept=".png,.jpg,.jpeg,.webp" />
+            <button id="upload-icon-btn" class="btn btn-ghost btn-sm">Загрузить</button>
+            <button id="remove-icon-btn" class="btn btn-danger btn-sm">Убрать</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="drawer-status" class="status-line"></div>
+
+      <div class="drawer-files-list">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Путь</th>
+              <th>Размер</th>
+              <th>Источник / Хеш</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="drawer-files-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- External Modpack (Modrinth / CurseForge) Modal -->
+  <div id="external-modal" class="modal-backdrop hidden">
+    <div class="modal glass">
+      <div class="modal-header">
+        <h3 id="ext-modal-title">Привязать сборку с Modrinth / CurseForge</h3>
+        <button class="icon-btn" id="close-ext-modal">✕</button>
+      </div>
+      <div class="stack">
+        <input type="hidden" id="ext-update-pack-id" />
+        <div class="upload-row">
+          <select id="ext-provider" style="width:155px;">
+            <option value="modrinth">Modrinth</option>
+            <option value="curseforge">CurseForge</option>
+          </select>
+          <input type="text" id="ext-query" placeholder="Ссылка, slug (напр. fabulously-optimized) или ID" style="flex:1;" />
+          <button type="button" id="ext-lookup-btn" class="btn btn-primary btn-sm">Найти</button>
+        </div>
+
+        <div id="ext-lookup-error" class="error-box hidden"></div>
+
+        <div id="ext-preview-section" class="stack hidden">
+          <div class="ext-preview-card">
+            <img id="ext-preview-icon" class="avatar-preview" src="" alt="" />
+            <div>
+              <h4 id="ext-preview-title"></h4>
+              <div id="ext-preview-desc" class="muted"></div>
+            </div>
+          </div>
+
+          <label>
+            <span>Версия сборки</span>
+            <select id="ext-version-select"></select>
+          </label>
+
+          <div class="grid-2">
+            <label>
+              <span>Название в лаунчере</span>
+              <input type="text" id="ext-name" />
+            </label>
+            <label>
+              <span>Slug (папка)</span>
+              <input type="text" id="ext-slug" />
+            </label>
+          </div>
+
+          <div class="grid-2">
+            <label>
+              <span>Встроенный LAN-мод</span>
+              <select id="ext-lan-mod">
+                <option value="e4mc">e4mc (рекомендуется)</option>
+                <option value="world-host">World Host</option>
+                <option value="none">Только туннель Stellaria</option>
+              </select>
+            </label>
+            <label>
+              <span>Рекомендуемая RAM (МБ)</span>
+              <input type="number" id="ext-ram" value="4096" min="1024" max="32768" step="512" />
+            </label>
+          </div>
+
+          <label>
+            <span>Своя аватарка (необязательно — иначе возьмётся с Modrinth/CurseForge)</span>
+            <input type="file" id="ext-avatar-file" accept=".png,.jpg,.jpeg,.webp" />
+          </label>
+
+          <label class="toggle-inline">
+            <input type="checkbox" id="ext-published" checked />
+            <span>Показывать сборку друзьям в лаунчере</span>
+          </label>
+
+          <div id="ext-import-status" class="status-line"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" id="cancel-ext-modal">Отмена</button>
+            <button type="button" id="ext-import-submit" class="btn btn-primary">Импортировать сборку</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/admin/static/admin.js"></script>
+</body>
+</html>
