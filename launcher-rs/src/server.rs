@@ -24,7 +24,10 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
-use tower_http::services::ServeDir;
+
+mod embedded_ui {
+    include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
+}
 
 use crate::api_client::StellariaApiClient;
 use crate::config::{self, AuthData, LauncherConfig};
@@ -539,18 +542,107 @@ async fn launcher_ping(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value> {
 
 async fn index(State(rt): State<Arc<LauncherRuntime>>) -> Response {
     rt.touch_ui();
-    let path = rt.ui_dir.join("index.html");
-    match fs::read(&path) {
-        Ok(bytes) => Response::builder()
+    let has_ui_override = std::env::var("STELLARIA_UI_DIR")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let disk_index = rt.ui_dir.join("index.html");
+    let bytes_opt = if has_ui_override && disk_index.is_file() {
+        fs::read(&disk_index).ok()
+    } else if let Some((embedded, _)) = embedded_ui::get_embedded_ui("index.html") {
+        Some(embedded.to_vec())
+    } else {
+        fs::read(&disk_index).ok()
+    };
+
+    match bytes_opt {
+        Some(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-cache")
             .body(Body::from(bytes))
             .unwrap_or_else(|_| Response::new(Body::empty())),
-        Err(_) => Response::builder()
+        None => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from("UI не найден"))
             .unwrap_or_else(|_| Response::new(Body::empty())),
     }
+}
+
+fn mime_from_path(rel: &str) -> &'static str {
+    let lower = rel.to_ascii_lowercase();
+    if lower.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+async fn serve_static_ui(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Path(raw_path): Path<String>,
+) -> Response {
+    let clean = raw_path.trim_start_matches('/').replace('\\', "/");
+    if clean.is_empty() || clean.split('/').any(|seg| seg == ".." || seg == ".") {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap_or_else(|_| Response::new(Body::empty()));
+    }
+
+    let has_ui_override = std::env::var("STELLARIA_UI_DIR")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let disk_path = rt.ui_dir.join(&clean);
+
+    if has_ui_override && disk_path.is_file() {
+        if let Ok(bytes) = fs::read(&disk_path) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime_from_path(&clean))
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| Response::new(Body::empty()));
+        }
+    }
+
+    if let Some((bytes, mime)) = embedded_ui::get_embedded_ui(&clean) {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| Response::new(Body::empty()));
+    }
+
+    if disk_path.is_file() {
+        if let Ok(bytes) = fs::read(&disk_path) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime_from_path(&clean))
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| Response::new(Body::empty()));
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .body(Body::empty())
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 async fn get_state(State(rt): State<Arc<LauncherRuntime>>) -> Response {
@@ -1891,10 +1983,10 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/news", get(get_launcher_news))
         .with_state(rt_api);
 
-    let ui_dir = resolve_ui_dir();
+    let _ui_dir = resolve_ui_dir();
     Router::<Arc<LauncherRuntime>>::new()
         .route("/", get(index))
-        .nest_service("/static", ServeDir::new(&ui_dir))
+        .route("/static/{*path}", get(serve_static_ui))
         .fallback(index)
         .nest("/api", api)
         .with_state(rt)
@@ -1985,5 +2077,37 @@ mod tests {
         assert_eq!(rt.game_pid(), Some(42));
         code.store(0, Ordering::SeqCst);
         assert!(!rt.game_running());
+    }
+
+    #[tokio::test]
+    async fn embedded_ui_serves_without_disk_folder() {
+        assert!(embedded_ui::get_embedded_ui("index.html").is_some());
+        assert!(embedded_ui::get_embedded_ui("assets/steve.png").is_some());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut rt = LauncherRuntime::new();
+        rt.ui_dir = tmp.path().to_path_buf();
+        let app = build_app(Arc::new(rt));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let idx = client.get(format!("http://{addr}/")).send().await.unwrap();
+        assert_eq!(idx.status(), 200);
+        let html = idx.text().await.unwrap();
+        assert!(html.contains("<html"));
+
+        let steve = client
+            .get(format!("http://{addr}/static/assets/steve.png"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(steve.status(), 200);
+
+        srv.abort();
     }
 }

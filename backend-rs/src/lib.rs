@@ -10,14 +10,17 @@ pub mod yggdrasil;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Json;
 use axum::Router;
 use tower_http::cors::CorsLayer;
-use tower_http::services::ServeDir;
+
+const EMBEDDED_ADMIN_HTML: &[u8] = include_bytes!("../admin_ui/index.html");
+const EMBEDDED_ADMIN_JS: &[u8] = include_bytes!("../admin_ui/admin.js");
+const EMBEDDED_ADMIN_CSS: &[u8] = include_bytes!("../admin_ui/admin.css");
 
 use crate::db::Db;
 
@@ -104,24 +107,20 @@ fn resolve_admin_ui_dir() -> Option<PathBuf> {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let mut app = Router::new()
+    Router::new()
         .route("/api/health", get(health))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/", get(root_redirect))
+        .route("/admin", get(admin_index))
+        .route("/admin/", get(admin_index))
+        .route("/admin/static/{*path}", get(admin_static))
         .merge(yggdrasil::router())
         .merge(auth::router())
         .merge(modpacks::router())
         .merge(rooms::router())
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024))
-        .layer(CorsLayer::very_permissive());
-
-    if let Some(dir) = state.admin_ui_dir.clone() {
-        app = app
-            .route("/admin", get(admin_index))
-            .route("/admin/", get(admin_index))
-            .nest_service("/admin/static", ServeDir::new(dir));
-    }
-    app.with_state(state)
+        .layer(CorsLayer::very_permissive())
+        .with_state(state)
 }
 
 async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -141,18 +140,60 @@ async fn root_redirect() -> Response {
 }
 
 async fn admin_index(State(state): State<AppState>) -> Response {
-    match &state.admin_ui_dir {
-        Some(dir) => {
-            let index = dir.join("index.html");
-            match std::fs::read(&index) {
-                Ok(bytes) => (
-                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                    axum::body::Body::from(bytes),
-                )
-                    .into_response(),
-                Err(_) => error::ApiError::not_found("Admin UI not found").into_response(),
-            }
+    if let Some(dir) = &state.admin_ui_dir {
+        if let Ok(bytes) = std::fs::read(dir.join("index.html")) {
+            return (
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                axum::body::Body::from(bytes),
+            )
+                .into_response();
         }
-        None => error::ApiError::not_found("Admin UI not found").into_response(),
+    }
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        axum::body::Body::from(EMBEDDED_ADMIN_HTML),
+    )
+        .into_response()
+}
+
+async fn admin_static(
+    State(state): State<AppState>,
+    Path(raw_path): Path<String>,
+) -> Response {
+    let clean = raw_path.trim_start_matches('/').replace('\\', "/");
+    if clean.is_empty() || clean.split('/').any(|seg| seg == ".." || seg == ".") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mime = if clean.ends_with(".js") {
+        "application/javascript; charset=utf-8"
+    } else if clean.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if clean.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    if let Some(dir) = &state.admin_ui_dir {
+        if let Ok(bytes) = std::fs::read(dir.join(&clean)) {
+            return ([(header::CONTENT_TYPE, mime)], axum::body::Body::from(bytes)).into_response();
+        }
+    }
+    match clean.as_str() {
+        "admin.js" => (
+            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            axum::body::Body::from(EMBEDDED_ADMIN_JS),
+        )
+            .into_response(),
+        "admin.css" => (
+            [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+            axum::body::Body::from(EMBEDDED_ADMIN_CSS),
+        )
+            .into_response(),
+        "index.html" => (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            axum::body::Body::from(EMBEDDED_ADMIN_HTML),
+        )
+            .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }

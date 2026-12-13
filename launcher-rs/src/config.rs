@@ -144,8 +144,17 @@ pub struct LauncherConfig {
 
 impl Default for LauncherConfig {
     fn default() -> Self {
+        let default_url = option_env!("STELLARIA_DEFAULT_SERVER_URL")
+            .unwrap_or("http://127.0.0.1:8765")
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         Self {
-            server_url: "http://127.0.0.1:8765".to_string(),
+            server_url: if default_url.is_empty() {
+                "http://127.0.0.1:8765".to_string()
+            } else {
+                default_url
+            },
             ram_mb: 4096,
             jvm_args: String::new(),
             auto_lan_share: false,
