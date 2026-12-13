@@ -1018,7 +1018,7 @@ window.closeRoom = async (roomId: string) => {
 async function loadSettings(): Promise<void> {
   const data = await api<AdminSettings>("/api/admin/settings");
   $input("#set-server-name").value = data.server_name || "Stellaria";
-  $input("#set-public-url").value = data.public_url || "http://127.0.0.1:8765";
+  $input("#set-public-url").value = data.public_url || "http://34.118.26.53:8765";
   $input("#set-cf-key").value = data.curseforge_api_key || "";
 }
 

@@ -12,7 +12,7 @@ export function AuthScreen(): React.ReactElement {
   const elyConfigured = useLauncherStore((s) => !!s.snapshot?.ely_configured);
   const elyLoginBusy = useLauncherStore((s) => s.elyLoginBusy);
   const defaultServerUrl = useLauncherStore(
-    (s) => s.snapshot?.server_url || "http://127.0.0.1:8765"
+    (s) => s.snapshot?.server_url || "http://34.118.26.53:8765"
   );
   const setAuthSuccess = useLauncherStore((s) => s.setAuthSuccess);
   const setAuthModalOpen = useLauncherStore((s) => s.setAuthModalOpen);

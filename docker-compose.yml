@@ -11,8 +11,6 @@ services:
       STELLARIA_HOST: "0.0.0.0"
       STELLARIA_PORT: "8765"
       STELLARIA_SERVER_DATA_DIR: "/data"
-      # Замените на ваш IP или домен (например https://stellaria.example.com)
-      STELLARIA_PUBLIC_URL: "http://YOUR_VPS_IP:8765"
-      STELLARIA_ADMIN_USER: "admin"
-      # ОБЯЗАТЕЛЬНО смените пароль админки перед запуском!
-      STELLARIA_ADMIN_PASS: "CHANGE_ME_STRONG_PASSWORD"
+      STELLARIA_PUBLIC_URL: "${STELLARIA_PUBLIC_URL:-http://34.118.26.53:8765}"
+      STELLARIA_ADMIN_USER: "${STELLARIA_ADMIN_USER:-admin}"
+      STELLARIA_ADMIN_PASS: "${STELLARIA_ADMIN_PASS:-stellaria}"

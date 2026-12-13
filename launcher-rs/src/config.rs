@@ -5,6 +5,7 @@ use std::sync::Once;
 
 use serde::{Deserialize, Serialize};
 
+pub const PUBLIC_DEFAULT_SERVER_URL: &str = "http://34.118.26.53:8765";
 pub const DEFAULT_ELY_CLIENT_ID: &str = "YOUR_ELY_BY_CLIENT_ID";
 pub const DEFAULT_ELY_CLIENT_SECRET: &str = "YOUR_ELY_BY_CLIENT_SECRET";
 pub const DEFAULT_ELY_REDIRECT_URI: &str = "http://127.0.0.1:18765/api/auth/ely/callback";
@@ -145,13 +146,13 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         let default_url = option_env!("STELLARIA_DEFAULT_SERVER_URL")
-            .unwrap_or("http://127.0.0.1:8765")
+            .unwrap_or(PUBLIC_DEFAULT_SERVER_URL)
             .trim()
             .trim_end_matches('/')
             .to_string();
         Self {
             server_url: if default_url.is_empty() {
-                "http://127.0.0.1:8765".to_string()
+                PUBLIC_DEFAULT_SERVER_URL.to_string()
             } else {
                 default_url
             },

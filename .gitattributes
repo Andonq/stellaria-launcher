@@ -1,3 +1,4 @@
 *.bat text eol=crlf
+*.sh text eol=lf
 launcher/ui/** linguist-generated=true
 backend-rs/admin_ui/admin.js linguist-generated=true
