@@ -37,8 +37,36 @@ pub struct ReleaseInfo {
     pub sha256: Option<String>,
 }
 
-/// Каталог установки лаунчера: `%LOCALAPPDATA%\Programs\Stellaria` (или `STELLARIA_INSTALL_DIR`).
-pub fn get_data_dir() -> PathBuf {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoaderConfig {
+    pub install_dir: String,
+}
+
+pub fn default_install_dir() -> PathBuf {
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        if !local_app.trim().is_empty() {
+            return PathBuf::from(local_app).join("Programs").join("Stellaria");
+        }
+    }
+    dirs::home_dir()
+        .map(|h| h.join(".stellaria").join("app"))
+        .unwrap_or_else(|| PathBuf::from(".stellaria"))
+}
+
+pub fn loader_config_path() -> PathBuf {
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        if !local_app.trim().is_empty() {
+            return PathBuf::from(local_app)
+                .join("Stellaria")
+                .join("loader_config.json");
+        }
+    }
+    dirs::home_dir()
+        .map(|h| h.join(".stellaria").join("loader_config.json"))
+        .unwrap_or_else(|| PathBuf::from("loader_config.json"))
+}
+
+pub fn load_saved_install_dir_from(cfg_path: &Path) -> PathBuf {
     if let Ok(env_dir) = std::env::var("STELLARIA_INSTALL_DIR") {
         if !env_dir.trim().is_empty() {
             return PathBuf::from(env_dir);
@@ -49,14 +77,34 @@ pub fn get_data_dir() -> PathBuf {
             return PathBuf::from(env_dir);
         }
     }
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        if !local_app.trim().is_empty() {
-            return PathBuf::from(local_app).join("Programs").join("Stellaria");
+    if let Ok(txt) = fs::read_to_string(cfg_path) {
+        if let Ok(cfg) = serde_json::from_str::<LoaderConfig>(&txt) {
+            let trimmed = cfg.install_dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
         }
     }
-    dirs::home_dir()
-        .map(|h| h.join(".stellaria").join("app"))
-        .unwrap_or_else(|| PathBuf::from(".stellaria"))
+    default_install_dir()
+}
+
+pub fn save_install_dir_to(cfg_path: &Path, dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = cfg_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let cfg = LoaderConfig {
+        install_dir: dir.display().to_string(),
+    };
+    fs::write(cfg_path, serde_json::to_string_pretty(&cfg).unwrap_or_default())
+}
+
+/// Каталог установки лаунчера: сохранённый пользователем путь или `%LOCALAPPDATA%\Programs\Stellaria`.
+pub fn get_data_dir() -> PathBuf {
+    load_saved_install_dir_from(&loader_config_path())
+}
+
+pub fn save_install_dir(dir: &Path) -> std::io::Result<()> {
+    save_install_dir_to(&loader_config_path(), dir)
 }
 
 pub fn get_install_dir(base_dir: &Path) -> PathBuf {
@@ -591,5 +639,15 @@ mod tests {
         let exe4 = ensure_latest_launcher(install_dir, &api_url, &direct_url, |_, _| {}).unwrap();
         assert_eq!(exe4, exe3);
         assert_eq!(dl_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn save_and_load_install_dir_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("loader_config.json");
+        let chosen = tmp.path().join("Games").join("StellariaCustom");
+        save_install_dir_to(&cfg_path, &chosen).unwrap();
+        let loaded = load_saved_install_dir_from(&cfg_path);
+        assert_eq!(loaded, chosen);
     }
 }

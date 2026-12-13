@@ -1,15 +1,15 @@
 //! Точка входа Stellaria Loader:
-//! показывает космическое окно загрузки с прогрессом обновления,
-//! проверяет последнюю версию `StellariaLauncher.exe` на GitHub Releases
-//! и запускает актуальный клиент лаунчера.
+//! показывает космическое окно с выбором папки установки и прогрессом обновления,
+//! скачивает `StellariaLauncher-win64.zip` с GitHub Releases и запускает лаунчер.
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use stellaria_loader::{
-    ensure_latest_launcher, get_data_dir, DEFAULT_DIRECT_DOWNLOAD_URL, DEFAULT_RELEASES_API_URL,
+    ensure_latest_launcher, get_data_dir, save_install_dir, DEFAULT_DIRECT_DOWNLOAD_URL,
+    DEFAULT_RELEASES_API_URL, LAUNCHER_EXE_NAME,
 };
 
 fn spawn_launcher(exe_path: &PathBuf) -> Result<(), String> {
@@ -73,22 +73,97 @@ static APP_ICON_PNG: &[u8] = include_bytes!("../../launcher-rs/assets/icon.png")
 
 #[cfg(windows)]
 enum LoaderEvent {
+    FolderPicked(String),
     Progress { msg: String, pct: u8 },
     Ready(PathBuf),
     Error(String),
 }
 
 #[cfg(windows)]
-fn loader_html() -> String {
+fn pick_folder_dialog(initial_dir: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, SHCreateItemFromParsingName, IShellItem,
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        let hr_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr_init.is_ok();
+
+        let result = (|| -> Option<PathBuf> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+            let opts = dialog.GetOptions().ok()?;
+            dialog
+                .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+                .ok()?;
+
+            let title: Vec<u16> = "Выберите папку для установки Stellaria Launcher\0"
+                .encode_utf16()
+                .collect();
+            let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+
+            if initial_dir.exists() {
+                let mut wide: Vec<u16> = initial_dir.as_os_str().encode_wide().collect();
+                wide.push(0);
+                if let Ok(item) =
+                    SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                {
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
+
+            dialog.Show(None).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let raw_ptr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let mut len = 0usize;
+            while *raw_ptr.0.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(raw_ptr.0, len);
+            let path = PathBuf::from(OsString::from_wide(slice));
+            CoTaskMemFree(Some(raw_ptr.0 as *const _));
+            Some(path)
+        })();
+
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(windows)]
+fn loader_html(initial_dir: &Path, already_installed: bool) -> String {
     use base64::Engine;
     let icon_b64 = base64::engine::general_purpose::STANDARD.encode(APP_ICON_PNG);
+    let initial_json = serde_json::to_string(&initial_dir.display().to_string())
+        .unwrap_or_else(|_| "\"\"".to_string());
+    let btn_label = if already_installed {
+        "Проверить обновления и запустить"
+    } else {
+        "Установить и запустить"
+    };
+    let hint_text = if already_installed {
+        "Лаунчер найден в этой папке · Вы можете выбрать другую или запустить"
+    } else {
+        "В выбранную папку будут распакованы StellariaLauncher.exe и ui/"
+    };
+
     format!(
         r#"<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
 <style>
-  * {{ box-sizing: border-box; user-select: none; }}
+  * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0; width: 100%; height: 100%; overflow: hidden;
     background: radial-gradient(circle at 30% 15%, #192149 0%, #090b17 65%, #05060d 100%);
@@ -97,7 +172,7 @@ fn loader_html() -> String {
   }}
   .frame {{
     width: 100%; height: 100%;
-    padding: 22px 24px;
+    padding: 20px 24px;
     border: 2px solid #2b386b;
     display: flex; flex-direction: column; justify-content: space-between;
   }}
@@ -105,28 +180,41 @@ fn loader_html() -> String {
   .head img {{ width: 42px; height: 42px; image-rendering: pixelated; border-radius: 8px; }}
   .title {{ font-size: 17px; font-weight: 800; letter-spacing: 0.08em; color: #3be2f5; }}
   .sub {{ font-size: 12px; color: #94a3b8; margin-top: 2px; }}
-  .status-row {{ display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; margin-bottom: 8px; gap: 10px; }}
+  .field-label {{ font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 6px; }}
+  .path-row {{ display: flex; gap: 8px; }}
+  input[type="text"] {{
+    flex: 1; min-width: 0; padding: 8px 10px;
+    border-radius: 6px; border: 1px solid #33468a;
+    background: #0b1024; color: #f8fafc; font-size: 12px; outline: none;
+  }}
+  input[type="text"]:focus {{ border-color: #3be2f5; }}
+  input[type="text"]:disabled {{ opacity: 0.6; }}
+  .hint {{ font-size: 11px; color: #94a3b8; margin-top: 5px; }}
+  .status-row {{ display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; margin-bottom: 7px; gap: 10px; }}
   #status {{ color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   #pct {{ color: #3be2f5; font-weight: 700; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
   .bar-wrap {{
-    width: 100%; height: 12px; background: #0f152e;
+    width: 100%; height: 10px; background: #0f152e;
     border: 1px solid #2d3e7a; border-radius: 6px; overflow: hidden;
   }}
   #bar {{
-    width: 8%; height: 100%;
+    width: 0%; height: 100%;
     background: linear-gradient(90deg, #06b6d4 0%, #3be2f5 60%, #34d399 100%);
     transition: width 0.18s ease;
   }}
   #err-box {{
-    display: none; margin-top: 10px; padding: 10px 12px;
+    display: none; margin-top: 8px; padding: 8px 10px;
     background: rgba(244, 63, 94, 0.14); border: 1px solid #fb7185;
-    border-radius: 8px; font-size: 12px; color: #fecdd3;
+    border-radius: 8px; font-size: 11px; color: #fecdd3;
+    max-height: 46px; overflow-y: auto;
   }}
-  .actions {{ display: none; gap: 8px; margin-top: 10px; justify-content: flex-end; }}
+  .actions {{ display: flex; gap: 8px; justify-content: flex-end; align-items: center; }}
   button {{
-    padding: 6px 14px; border-radius: 6px; border: 1px solid #3be2f5;
+    padding: 8px 14px; border-radius: 6px; border: 1px solid #33468a;
     background: #13224a; color: #e2e8f0; font-size: 12px; font-weight: 600; cursor: pointer;
   }}
+  button:hover:not(:disabled) {{ border-color: #3be2f5; }}
+  button:disabled {{ opacity: 0.55; cursor: default; }}
   button.primary {{ background: #0891b2; border-color: #3be2f5; color: #fff; }}
 </style>
 </head>
@@ -136,37 +224,77 @@ fn loader_html() -> String {
       <img src="data:image/png;base64,{icon_b64}" alt="" />
       <div>
         <div class="title">STELLARIA LOADER</div>
-        <div class="sub">Автообновление и запуск лаунчера</div>
+        <div class="sub">Установка и автообновление лаунчера</div>
       </div>
     </div>
 
     <div>
-      <div class="status-row">
-        <span id="status">Инициализация загрузчика...</span>
-        <span id="pct">0%</span>
+      <div class="field-label">Папка установки лаунчера:</div>
+      <div class="path-row">
+        <input id="install-dir" type="text" />
+        <button id="browse-btn" type="button" onclick="onBrowse()">Обзор...</button>
       </div>
-      <div class="bar-wrap"><div id="bar"></div></div>
+      <div class="hint" id="hint">{hint_text}</div>
+    </div>
+
+    <div>
+      <div id="progress-block" style="display:none; margin-bottom:10px;">
+        <div class="status-row">
+          <span id="status">Подготовка...</span>
+          <span id="pct">0%</span>
+        </div>
+        <div class="bar-wrap"><div id="bar"></div></div>
+      </div>
       <div id="err-box"></div>
-      <div class="actions" id="actions">
-        <button class="primary" type="button" onclick="window.ipc.postMessage('retry')">Повторить</button>
-        <button type="button" onclick="window.ipc.postMessage('close')">Закрыть</button>
+      <div class="actions">
+        <button id="close-btn" type="button" onclick="window.ipc.postMessage('close')">Закрыть</button>
+        <button id="start-btn" class="primary" type="button" onclick="onStart()">{btn_label}</button>
       </div>
     </div>
   </div>
 <script>
+  var dirInput = document.getElementById('install-dir');
+  dirInput.value = {initial_json};
+
+  function setBusy(busy) {{
+    dirInput.disabled = busy;
+    document.getElementById('browse-btn').disabled = busy;
+    document.getElementById('start-btn').disabled = busy;
+  }}
+
+  function onBrowse() {{
+    window.ipc.postMessage('browse:' + dirInput.value);
+  }}
+
+  function onStart() {{
+    var p = dirInput.value.trim();
+    if (!p) return;
+    document.getElementById('err-box').style.display = 'none';
+    document.getElementById('progress-block').style.display = 'block';
+    setBusy(true);
+    window.ipc.postMessage('start:' + p);
+  }}
+
+  window.__setDir = function(p) {{
+    if (p) dirInput.value = p;
+  }};
+
   window.__setProgress = function(msg, pct) {{
     document.getElementById('err-box').style.display = 'none';
-    document.getElementById('actions').style.display = 'none';
+    document.getElementById('progress-block').style.display = 'block';
     document.getElementById('status').textContent = msg;
     document.getElementById('pct').textContent = pct + '%';
     document.getElementById('bar').style.width = pct + '%';
   }};
+
   window.__setError = function(msg) {{
+    setBusy(false);
+    document.getElementById('start-btn').textContent = 'Повторить';
+    document.getElementById('progress-block').style.display = 'block';
     document.getElementById('status').textContent = 'Ошибка обновления';
     var eb = document.getElementById('err-box');
     eb.textContent = msg;
     eb.style.display = 'block';
-    document.getElementById('actions').style.display = 'flex';
   }};
 </script>
 </body>
@@ -175,11 +303,11 @@ fn loader_html() -> String {
 }
 
 #[cfg(windows)]
-fn start_update_worker(proxy: winit::event_loop::EventLoopProxy<LoaderEvent>) {
+fn start_update_worker(install_dir: PathBuf, proxy: winit::event_loop::EventLoopProxy<LoaderEvent>) {
     std::thread::spawn(move || {
-        let data_dir = get_data_dir();
+        let _ = save_install_dir(&install_dir);
         let res = ensure_latest_launcher(
-            &data_dir,
+            &install_dir,
             DEFAULT_RELEASES_API_URL,
             DEFAULT_DIRECT_DOWNLOAD_URL,
             |msg, pct| {
@@ -209,8 +337,8 @@ fn run_gui_loader() {
         window::{Window, WindowId},
     };
 
-    const W: f64 = 460.0;
-    const H: f64 = 250.0;
+    const W: f64 = 520.0;
+    const H: f64 = 310.0;
 
     struct App {
         proxy: EventLoopProxy<LoaderEvent>,
@@ -225,6 +353,10 @@ fn run_gui_loader() {
                 return;
             }
             self.started = true;
+
+            let initial_dir = get_data_dir();
+            let already_installed = initial_dir.join(LAUNCHER_EXE_NAME).is_file()
+                && initial_dir.join("ui").join("index.html").is_file();
 
             let mut attrs = Window::default_attributes()
                 .with_title("Stellaria Loader")
@@ -258,9 +390,8 @@ fn run_gui_loader() {
             let window = match event_loop.create_window(attrs) {
                 Ok(w) => w,
                 Err(_) => {
-                    // Фолбэк без окна
                     if let Ok(exe) = ensure_latest_launcher(
-                        &get_data_dir(),
+                        &initial_dir,
                         DEFAULT_RELEASES_API_URL,
                         DEFAULT_DIRECT_DOWNLOAD_URL,
                         |_, _| {},
@@ -275,15 +406,39 @@ fn run_gui_loader() {
             let ipc_proxy = self.proxy.clone();
             let webview = match wry::WebViewBuilder::new()
                 .with_background_color((7, 8, 17, 255))
-                .with_html(loader_html())
+                .with_html(loader_html(&initial_dir, already_installed))
                 .with_ipc_handler(move |req| {
                     let body = req.body().as_str();
-                    if body == "retry" {
-                        let _ = ipc_proxy.send_event(LoaderEvent::Progress {
-                            msg: "Повторная проверка обновлений...".to_string(),
-                            pct: 5,
+                    if let Some(cur) = body.strip_prefix("browse:") {
+                        let start_dir = PathBuf::from(cur.trim());
+                        let proxy2 = ipc_proxy.clone();
+                        std::thread::spawn(move || {
+                            if let Some(chosen) = pick_folder_dialog(&start_dir) {
+                                let final_dir = if chosen
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .map(|s| s.eq_ignore_ascii_case("Stellaria"))
+                                    .unwrap_or(false)
+                                    || chosen.join(LAUNCHER_EXE_NAME).is_file()
+                                {
+                                    chosen
+                                } else {
+                                    chosen.join("Stellaria")
+                                };
+                                let _ = proxy2.send_event(LoaderEvent::FolderPicked(
+                                    final_dir.display().to_string(),
+                                ));
+                            }
                         });
-                        start_update_worker(ipc_proxy.clone());
+                    } else if let Some(path_str) = body.strip_prefix("start:") {
+                        let chosen = PathBuf::from(path_str.trim());
+                        if !chosen.as_os_str().is_empty() {
+                            let _ = ipc_proxy.send_event(LoaderEvent::Progress {
+                                msg: "Проверка обновлений Stellaria...".to_string(),
+                                pct: 5,
+                            });
+                            start_update_worker(chosen, ipc_proxy.clone());
+                        }
                     } else if body == "close" {
                         std::process::exit(0);
                     }
@@ -292,10 +447,9 @@ fn run_gui_loader() {
             {
                 Ok(wv) => wv,
                 Err(_) => {
-                    // Если на ПК нет WebView2 — всё равно тихо обновляем и запускаем лаунчер
                     drop(window);
                     if let Ok(exe) = ensure_latest_launcher(
-                        &get_data_dir(),
+                        &initial_dir,
                         DEFAULT_RELEASES_API_URL,
                         DEFAULT_DIRECT_DOWNLOAD_URL,
                         |_, _| {},
@@ -309,11 +463,19 @@ fn run_gui_loader() {
 
             self.window = Some(window);
             self.webview = Some(webview);
-            start_update_worker(self.proxy.clone());
         }
 
         fn user_event(&mut self, event_loop: &ActiveEventLoop, event: LoaderEvent) {
             match event {
+                LoaderEvent::FolderPicked(path_str) => {
+                    if let Some(wv) = &self.webview {
+                        let js_path =
+                            serde_json::to_string(&path_str).unwrap_or_else(|_| "\"\"".into());
+                        let _ = wv.evaluate_script(&format!(
+                            "window.__setDir && window.__setDir({js_path});"
+                        ));
+                    }
+                }
                 LoaderEvent::Progress { msg, pct } => {
                     if let Some(wv) = &self.webview {
                         let js_msg = serde_json::to_string(&msg).unwrap_or_else(|_| "\"\"".into());
