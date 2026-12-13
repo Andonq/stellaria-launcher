@@ -1,2 +1,3 @@
+*.bat text eol=crlf
 launcher/ui/** linguist-generated=true
 backend-rs/admin_ui/admin.js linguist-generated=true

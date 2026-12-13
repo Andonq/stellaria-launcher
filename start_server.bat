@@ -1,19 +1,20 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
+set "PATH=%USERPROFILE%\.cargo\bin;%LOCALAPPDATA%\Programs\nodejs;%PATH%"
 echo ============================================
 echo   Stellaria Server (Rust)
-echo   Админка: http://127.0.0.1:8765/admin
-echo   Логин: admin / Пароль: stellaria
+echo   Admin panel: http://127.0.0.1:8765/admin
+echo   Default login: admin / stellaria
 echo ============================================
-if not exist "target\release\stellaria-backend.exe" (
-    echo Сборка stellaria-backend ^(Rust Release^)...
-    cargo build --release -p stellaria-backend
-    if errorlevel 1 (
-        echo Ошибка сборки Rust-бэкенда!
-        pause
-        exit /b 1
-    )
-)
-"target\release\stellaria-backend.exe"
+if exist "%~dp0target\release\stellaria-backend.exe" goto run
+echo Building stellaria-backend (Rust Release)...
+cargo build --release -p stellaria-backend
+if errorlevel 1 goto fail
+:run
+"%~dp0target\release\stellaria-backend.exe"
 pause
+exit /b 0
+:fail
+echo Build failed!
+pause
+exit /b 1
