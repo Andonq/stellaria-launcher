@@ -106,5 +106,5 @@ pub fn hash_file_sha1(path: &Path) -> Result<String> {
     let bytes = fs::read(path)?;
     let mut hasher = Sha1::new();
     hasher.update(&bytes);
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }

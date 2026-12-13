@@ -1,5 +1,5 @@
 //! Build-скрипт: встраивает иконку приложения и базовые сведения о версии
-//! в exe (ресурс Windows). Иконка генерируется `tools/make_icon.py`.
+//! в exe (ресурс Windows). Иконка генерируется `scripts/make-icon.ts`.
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");

@@ -187,6 +187,7 @@ export function WardrobeScreen(): React.ReactElement {
                 pose={pose}
                 targetYaw={wardrobeYaw}
                 paused={false}
+                variant="wardrobe"
                 onPoseChange={setPose}
               />
             ) : (
@@ -239,7 +240,7 @@ export function WardrobeScreen(): React.ReactElement {
               type="button"
               onClick={() => setPose("hero")}
             >
-              Дэб
+              Танец
             </button>
             <button
               id="pose-walk-btn"

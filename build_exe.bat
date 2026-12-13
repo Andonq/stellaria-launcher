@@ -3,7 +3,9 @@ chcp 65001 >nul
 cd /d "%~dp0"
 where npm >nul 2>&1
 if %errorlevel%==0 (
-    echo Сборка TypeScript + React UI...
+    echo Генерация иконки Stellaria ^(TypeScript^)...
+    call npm run icons
+    echo Сборка TypeScript + React UI и Admin UI...
     call npm run build
     if errorlevel 1 (
         echo Ошибка сборки фронтенда!
@@ -11,22 +13,19 @@ if %errorlevel%==0 (
         exit /b 1
     )
 )
-echo Генерация иконки Stellaria...
-if exist ".venv\Scripts\python.exe" (
-    .\.venv\Scripts\python.exe launcher-rs\tools\make_icon.py
-) else (
-    python launcher-rs\tools\make_icon.py
-)
-echo Сборка Stellaria.exe (Rust Release)...
-cargo build --release --manifest-path "launcher-rs\Cargo.toml"
+echo Сборка Rust Workspace ^(stellaria-launcher + stellaria-backend^)...
+cargo build --release --workspace
 if errorlevel 1 (
-    echo Ошибка сборки Rust-лаунчера!
+    echo Ошибка сборки Rust-лаунчера/бэкенда!
     pause
     exit /b 1
 )
 if not exist "dist" mkdir "dist"
-copy /Y "launcher-rs\target\release\stellaria-launcher.exe" "dist\Stellaria.exe" >nul
+copy /Y "target\release\stellaria-launcher.exe" "dist\Stellaria.exe" >nul
+copy /Y "target\release\stellaria-backend.exe" "dist\stellaria-backend.exe" >nul
 if not exist "dist\ui" mkdir "dist\ui"
 xcopy /E /I /Y "launcher\ui" "dist\ui" >nul
-echo Готово! Файл находится в папке dist\Stellaria.exe (вместе с dist\ui)
+if not exist "dist\admin_ui" mkdir "dist\admin_ui"
+xcopy /E /I /Y "backend-rs\admin_ui" "dist\admin_ui" >nul
+echo Готово! Файлы находятся в папке dist\Stellaria.exe и dist\stellaria-backend.exe
 pause

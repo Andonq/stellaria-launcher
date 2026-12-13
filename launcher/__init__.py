@@ -1,1 +1,0 @@
-"""Stellaria Desktop Launcher package."""

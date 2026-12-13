@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["launcher-rs", "backend-rs"]
+
+[profile.release]
+lto = true
+strip = true

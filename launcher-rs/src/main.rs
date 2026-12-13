@@ -1,11 +1,11 @@
 //! Точка входа Stellaria Launcher (Rust).
 //!
-//! Зеркалит `launcher/app.py`: локальный сервер лаунчера слушает порт 18765
-//! (`PREFERRED_PORT`, переопределяется через STELLARIA_PORT), локальный
-//! бэкенд Stellaria (Python `server/main.py` на порту 8765) запускается
-//! автоматически при необходимости, а UI открывается в нативном окне
-//! WebView2 (`wry` + `winit`). Закрытие окна завершает процесс — сервер и
-//! запущенный нами бэкенд останавливаются вместе с ним.
+//! Локальный сервер лаунчера слушает порт 18765 (`PREFERRED_PORT`,
+//! переопределяется через STELLARIA_PORT), локальный бэкенд Stellaria
+//! (Rust `stellaria-backend.exe` на порту 8765) запускается автоматически
+//! при необходимости, а UI открывается в нативном окне WebView2 (`wry` + `winit`).
+//! Закрытие окна завершает процесс — сервер и запущенный нами бэкенд
+//! останавливаются вместе с ним.
 //!
 //! На Windows процесс работает как GUI-приложение (`windows_subsystem`):
 //! консольное окно не показывается, все логи пишутся в файл
@@ -194,8 +194,8 @@ fn find_free_port() -> Option<u16> {
     listener.local_addr().ok().map(|a| a.port())
 }
 
-/// Найти корень проекта — каталог с `server/main.py`, поднимаясь вверх от exe
-/// и от текущей директории.
+/// Найти корень проекта или каталог с данными (`backend-rs` / `server/data`),
+/// поднимаясь вверх от exe и от текущей директории.
 fn find_root_dir() -> Option<std::path::PathBuf> {
     let mut starts: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -210,7 +210,10 @@ fn find_root_dir() -> Option<std::path::PathBuf> {
         let mut dir = Some(start.as_path());
         for _ in 0..6 {
             let d = dir?;
-            if d.join("server").join("main.py").is_file() {
+            if d.join("backend-rs").join("Cargo.toml").is_file()
+                || d.join("server").join("data").is_dir()
+                || d.join("data").is_dir()
+            {
                 return Some(d.to_path_buf());
             }
             dir = d.parent();
@@ -219,13 +222,37 @@ fn find_root_dir() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Автозапуск локального бэкенда Stellaria (зеркало
-/// `_maybe_autostart_local_backend`): только если конфиг указывает на локальные
-/// 8765, порт закрыт и существует `server/main.py`. Бэкенд — Python-приложение
-/// (`server.main:app` через uvicorn), запускаем подпроцессом из `.venv` проекта.
-/// Вывод бэкенда (stdout/stderr) добавляется в лог-файл лаунчера, иначе в
-/// GUI-режиме без консоли он пропал бы. Возвращаемый `Child` — для остановки
-/// вместе с лаунчером.
+/// Найти бинарник Rust-бэкенда `stellaria-backend.exe` рядом с `stellaria-launcher.exe`
+/// или в `target/{release,debug}`.
+fn find_backend_binary(root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "stellaria-backend.exe"
+    } else {
+        "stellaria-backend"
+    };
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(exe_name));
+            if let Some(up1) = dir.parent() {
+                candidates.push(up1.join("release").join(exe_name));
+                candidates.push(up1.join("debug").join(exe_name));
+            }
+        }
+    }
+    if let Some(r) = root {
+        candidates.push(r.join("target").join("release").join(exe_name));
+        candidates.push(r.join("target").join("debug").join(exe_name));
+        candidates.push(r.join("backend-rs").join("target").join("release").join(exe_name));
+        candidates.push(r.join("backend-rs").join("target").join("debug").join(exe_name));
+        candidates.push(r.join(exe_name));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Автозапуск локального Rust-бэкенда Stellaria (`stellaria-backend`):
+/// только если конфиг указывает на локальные 8765 и порт закрыт.
+/// Вывод бэкенда (stdout/stderr) добавляется в лог-файл лаунчера.
 fn maybe_autostart_local_backend(
     server_url: &str,
     log_file: &Option<std::fs::File>,
@@ -237,27 +264,18 @@ fn maybe_autostart_local_backend(
     if is_port_open(8765) {
         return None;
     }
-    let root = find_root_dir()?;
-    if !root.join("server").join("main.py").is_file() {
-        return None;
-    }
-    let python = {
-        let venv = root.join(".venv").join("Scripts").join("python.exe");
-        if venv.is_file() {
-            venv
-        } else {
-            std::path::PathBuf::from("python")
-        }
-    };
-    let mut cmd = std::process::Command::new(python);
-    cmd.arg("-m")
-        .arg("uvicorn")
-        .arg("server.main:app")
-        .arg("--host")
-        .arg("0.0.0.0")
-        .arg("--port")
-        .arg("8765")
-        .current_dir(&root)
+    let root = find_root_dir();
+    let backend_bin = find_backend_binary(root.as_deref())?;
+    let work_dir = root.unwrap_or_else(|| {
+        backend_bin
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf()
+    });
+    let mut cmd = std::process::Command::new(&backend_bin);
+    cmd.env("STELLARIA_HOST", "0.0.0.0")
+        .env("STELLARIA_PORT", "8765")
+        .current_dir(&work_dir)
         .stdin(std::process::Stdio::null());
     // Логи бэкенда — в тот же лог-файл, что и лаунчер (append-режим).
     if let Some(f) = log_file {
@@ -277,11 +295,12 @@ fn maybe_autostart_local_backend(
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            tracing::error!("Не удалось автозапустить бэкенд Stellaria: {e}");
+            tracing::error!("Не удалось автозапустить бэкенд {}: {e}", backend_bin.display());
             return None;
         }
     };
-    // Ждём открытия порта до 3 секунд (зеркало цикла 30×0.1s в Python).
+    tracing::info!("Автозапущен Rust-бэкенд: {}", backend_bin.display());
+    // Ждём открытия порта до 3 секунд.
     for _ in 0..30 {
         if is_port_open(8765) {
             break;
@@ -291,7 +310,7 @@ fn maybe_autostart_local_backend(
     Some(child)
 }
 
-/// Остановить бэкенд, если мы его запустили (зеркало `should_exit = True`).
+/// Остановить бэкенд, если мы его запустили.
 fn kill_backend(backend: &mut Option<std::process::Child>) {
     if let Some(mut child) = backend.take() {
         let _ = child.kill();
@@ -299,9 +318,8 @@ fn kill_backend(backend: &mut Option<std::process::Child>) {
     }
 }
 
-/// Встроенная иконка приложения — 64×64 PNG (пиксель-логотип из UI,
-/// см. SVG `brand-badge-lg` в `launcher/ui/index.html`).
-/// Генератор: `launcher-rs/tools/make_icon.py`.
+/// Встроенная иконка приложения — 64×64 PNG (пиксель-логотип Stellaria).
+/// Генератор: `scripts/make-icon.ts`.
 #[cfg(windows)]
 static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 

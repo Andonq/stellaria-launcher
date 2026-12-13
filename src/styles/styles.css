@@ -479,7 +479,7 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   width: 100%; height: 100%;
 }
 
-/* Center 3D Steve Stage */
+/* Center 3D Steve Stage (Millida mine3d) */
 .lobby-char-stage {
   position: absolute;
   inset: 0;
@@ -488,25 +488,52 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding-bottom: 162px;
+  padding-bottom: 0;
+  pointer-events: none;
 }
 .skin-stage-host {
-  display: grid;
-  place-items: center;
+  position: relative;
+  display: block;
 }
 .lobby-skin-host {
-  width: min(56vw, 520px);
-  height: min(62vh, 520px);
+  width: min(54vw, 520px);
+  height: 100%;
+  pointer-events: auto;
+}
+.lobby-char {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  cursor: grab;
+}
+.lobby-char:active {
+  cursor: grabbing;
+}
+.lobby-tag-follow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mc-nametag {
+  position: absolute;
+  z-index: 4;
+  transform: translate(-50%, -100%);
+  padding: 2px 7px 3px;
+  font: 700 15px/1.15 "Unifont", "Consolas", "Courier New", monospace;
+  color: #ffffff;
+  white-space: nowrap;
+  background: rgba(7, 8, 17, 0.56);
+  text-shadow: 2px 2px 0 #26224a;
+  pointer-events: none;
+  user-select: none;
 }
 .skin-3d-canvas,
 #skin-3d-canvas {
   width: 100%;
   height: 100%;
-  cursor: grab;
   display: block;
 }
-.skin-3d-canvas:active,
-#skin-3d-canvas:active { cursor: grabbing; }
 
 .lan-live-pill {
   position: absolute;
@@ -1180,21 +1207,21 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
    ============================================================ */
 .wardrobe-layout {
   flex: 1; min-height: 0;
-  display: grid; grid-template-columns: 356px minmax(0, 1fr); gap: 16px;
+  display: grid; grid-template-columns: 356px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px;
 }
 .wardrobe-pedestal {
   display: flex; flex-direction: column; gap: 10px;
+  min-height: 0; overflow: hidden;
   padding: 12px;
   background-color: var(--m-surface);
   --px-n: 10px; clip-path: var(--px-10);
   --px-ft: var(--px-plate-t); --px-fb: var(--px-plate-b);
 }
 .wardrobe-stage-box {
-  position: relative; flex: 1; min-height: 270px;
+  position: relative; flex: 1; min-height: 220px;
   overflow: hidden;
   background: radial-gradient(circle at 50% 44%, #3c2678 0%, #1c1742 52%, #0e1024 100%);
   clip-path: var(--px-5);
-  display: grid; place-items: center;
 }
 .wardrobe-sunburst {
   position: absolute; inset: -30%;
@@ -1202,10 +1229,9 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   pointer-events: none;
 }
 .wardrobe-skin-host {
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 1;
-  width: 100%;
-  height: 100%;
 }
 .wardrobe-3d-canvas,
 #wardrobe-3d-canvas {

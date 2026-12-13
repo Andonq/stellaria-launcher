@@ -6,6 +6,8 @@ __pycache__/
 .pytest_cache/
 
 # Rust build artifacts & local scratch logs
+/target/
+backend-rs/target/
 launcher-rs/target/
 launcher-rs/*.log
 launcher-rs/check_modpack.txt
@@ -22,6 +24,7 @@ node_modules/
 
 # Server runtime data, databases, keys & secrets (NEVER commit)
 server/data/
+data/
 *.db
 *.sqlite
 *.sqlite3

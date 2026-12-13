@@ -8,14 +8,34 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { ReactSkinview3d } from "react-skinview3d";
-import { FunctionAnimation, type SkinViewer, type SkinViewerOptions } from "skinview3d";
-import type { CharacterPose } from "../types/api";
+import { Vector3 } from "three";
 import {
-  clearVoxelLayers,
-  createVoxelCache,
-  rebuildVoxelLayers,
-} from "../lib/voxelLayers";
+  SkinModelType,
+  SkinViewEngine,
+  WalkAnimation,
+  createSkinAnimation,
+} from "../vendor/mine3d";
+import {
+  FULL_FILL_Y,
+  FULL_OFFSET_Y,
+  IDLE_SHOW,
+  IDLE_SHOW_FIRST_MAX,
+  IDLE_SHOW_FIRST_MIN,
+  IDLE_SHOW_GAP_MAX,
+  IDLE_SHOW_GAP_MIN,
+  MILLIDA_LIGHT,
+  TURN_PER_PIXEL,
+  between,
+  lobbyFrame,
+  lobbyHitBox,
+  paintStill,
+  releaseEngine,
+  tagBox,
+  type Ndc,
+} from "../lib/characterStage";
+import { headLook } from "../lib/headLook";
+import type { CharacterPose } from "../types/api";
+import { Nametag, nametagSpot } from "./Nametag";
 import { SkinFallback2D } from "./SkinFallback2D";
 
 const DEFAULT_STEVE_URL = "/static/assets/steve.png";
@@ -26,7 +46,9 @@ function appendCacheBust(url: string | null | undefined): string {
   return `${url}${url.includes("?") ? "&" : "?"}t=${Date.now()}`;
 }
 
-function appendCapeCacheBust(url: string | null | undefined): string | undefined {
+function appendCapeCacheBust(
+  url: string | null | undefined
+): string | undefined {
   if (!url) return undefined;
   if (url.startsWith("data:")) return url;
   return `${url}${url.includes("?") ? "&" : "?"}t=${Date.now()}`;
@@ -62,7 +84,7 @@ class WebGLErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   }
 
   componentDidCatch(err: Error, _info: ErrorInfo): void {
-    console.warn("ReactSkinview3d fallback triggered:", err);
+    console.warn("Mine3D fallback triggered:", err);
   }
 
   render(): ReactNode {
@@ -71,7 +93,7 @@ class WebGLErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   }
 }
 
-interface SkinStageProps {
+export interface SkinStageProps {
   canvasId: string;
   canvasClassName: string;
   hostClassName: string;
@@ -81,6 +103,9 @@ interface SkinStageProps {
   pose: CharacterPose;
   targetYaw: number;
   paused?: boolean;
+  nick?: string;
+  variant?: "lobby" | "wardrobe";
+  onBodyClick?: () => void;
   onPoseChange?: (pose: CharacterPose) => void;
 }
 
@@ -94,437 +119,311 @@ export function SkinStage({
   pose,
   targetYaw,
   paused = false,
-  onPoseChange,
+  nick = "",
+  variant = "lobby",
+  onBodyClick,
 }: SkinStageProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<SkinViewEngine | null>(null);
+  const tagWrapRef = useRef<HTMLSpanElement | null>(null);
+
   const [dims, setDims] = useState<{ w: number; h: number }>({
     w: 420,
     h: 480,
   });
-  const [viewer, setViewer] = useState<SkinViewer | null>(null);
-  const [webglOk] = useState<boolean>(() => isWebGLAvailable());
+  const [webglOk, setWebglOk] = useState<boolean>(() => isWebGLAvailable());
+  const [readyEpoch, setReadyEpoch] = useState(0);
+  const [glEpoch, setGlEpoch] = useState(0);
+  const [tag, setTag] = useState<{ x: number; y: number } | null>(null);
 
-  const viewerRef = useRef<SkinViewer | null>(null);
-  const canvasElRef = useRef<HTMLCanvasElement | null>(null);
-  const voxelCacheRef = useRef(createVoxelCache());
-  const mountedRef = useRef(true);
+  const bodyNdcRef = useRef<Ndc | null>(null);
+  const headRestRef = useRef<{ x: number; y: number } | null>(null);
+  const busyRef = useRef(false);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
-  const mouseYawRef = useRef(0);
-  const mousePitchRef = useRef(0);
-  const smoothYawRef = useRef(0);
-  const smoothPitchRef = useRef(0);
-  const targetRotYRef = useRef(targetYaw);
-  const currentRotYRef = useRef(targetYaw);
-  const nudgeElapsedRef = useRef(-1);
-  const nudgeLastTimeRef = useRef(0);
-  const pointerDownAtRef = useRef<{ x: number; y: number } | null>(null);
-  const poseRef = useRef(pose);
-  const onPoseChangeRef = useRef(onPoseChange);
+  const dragRef = useRef<{ x: number; yaw: number } | null>(null);
+  const pressAtRef = useRef<{ x: number; y: number } | null>(null);
+  const lastExternalYawRef = useRef<number>(targetYaw);
 
-  poseRef.current = pose;
-  onPoseChangeRef.current = onPoseChange;
-  targetRotYRef.current = targetYaw;
+  const onBodyClickRef = useRef(onBodyClick);
+  onBodyClickRef.current = onBodyClick;
 
   const resolvedSkinUrl = useMemo(() => appendCacheBust(skinUrl), [skinUrl]);
-  const resolvedCapeUrl = useMemo(() => appendCapeCacheBust(capeUrl), [capeUrl]);
-
-  const viewerOptions = useMemo<SkinViewerOptions>(
-    () =>
-      ({
-        fov: 36,
-        zoom: 1,
-        preserveDrawingBuffer: true,
-      }) as SkinViewerOptions,
-    []
+  const resolvedCapeUrl = useMemo(
+    () => appendCapeCacheBust(capeUrl),
+    [capeUrl]
   );
 
-  // Track wrapper container size dynamically so ReactSkinview3d always gets numeric width/height
+  const headScreen = useCallback((): { x: number; y: number } | null => {
+    const engine = engineRef.current as unknown as {
+      camera?: import("three").Camera;
+      playerObject?: { skin?: { head?: import("three").Object3D } };
+    } | null;
+    const stage = hostRef.current;
+    const head = engine?.playerObject?.skin?.head;
+    if (!engine?.camera || !head || !stage) return null;
+    const v = new Vector3();
+    head.getWorldPosition(v);
+    v.project(engine.camera);
+    return {
+      x: ((v.x + 1) / 2) * stage.clientWidth,
+      y: ((1 - v.y) / 2) * stage.clientHeight,
+    };
+  }, []);
+
+  const fit = useCallback(() => {
+    const engine = engineRef.current;
+    const stage = hostRef.current;
+    if (!engine || !stage || !stage.isConnected) return;
+    const rect = stage.getBoundingClientRect();
+    const w = Math.max(120, Math.round(rect.width));
+    const h = Math.max(180, Math.round(rect.height));
+    setDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    try {
+      engine.setSize(w, h);
+      const sceneH = window.innerHeight || h;
+      const frame =
+        variant === "lobby"
+          ? lobbyFrame(h, rect.top, sceneH)
+          : { fillY: FULL_FILL_Y, offsetY: FULL_OFFSET_Y };
+      const r = engine.fitPlayerToFrame(frame);
+      if (r) {
+        bodyNdcRef.current = r.ndc;
+        if (variant === "lobby") {
+          setTag(nametagSpot(tagBox(r), w, h));
+          headRestRef.current = headScreen();
+        }
+      }
+      if (pausedRef.current) paintStill(engine);
+    } catch {
+      // ignore transient zero-size layout
+    }
+  }, [headScreen, variant]);
+
+  // Create Millida SkinViewEngine
   useEffect(() => {
+    if (!webglOk) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onLost = (ev: Event) => {
+      ev.preventDefault();
+      console.warn("[mine3d] WebGL context lost");
+      setGlEpoch((n) => n + 1);
+    };
+    canvas.addEventListener("webglcontextlost", onLost);
+
+    let engine: SkinViewEngine;
+    try {
+      engine = new SkinViewEngine(canvas, {
+        autoResize: false,
+        autoDetectModel: false,
+        transparent: true,
+        enableControls: false,
+        premultipliedAlpha: true,
+        preserveDrawingBuffer: true,
+      });
+    } catch (err) {
+      console.warn("[mine3d] WebGL unavailable, falling back to 2D:", err);
+      canvas.removeEventListener("webglcontextlost", onLost);
+      setWebglOk(false);
+      return;
+    }
+
+    engine.applyLightSettings(MILLIDA_LIGHT);
+    engine.setContactShadowVisible(true);
+    engine.setCursorFollow(false);
+    engine.setPoseHook(headLook(() => busyRef.current));
+    engine.setPresentationMode("full");
+    engine.setSoloFrame(true);
+    engine.setPlayerYaw(lastExternalYawRef.current);
+
+    engineRef.current = engine;
+    setReadyEpoch((n) => n + 1);
+    fit();
+    engine.start();
+
+    return () => {
+      canvas.removeEventListener("webglcontextlost", onLost);
+      engineRef.current = null;
+      releaseEngine(engine);
+    };
+  }, [webglOk, glEpoch, fit]);
+
+  // Resize tracking
+  useEffect(() => {
+    if (!readyEpoch) return;
     const el = hostRef.current;
     if (!el) return;
-
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 20 || rect.height < 20) return;
-      const w = Math.max(220, Math.round(rect.width));
-      const h = Math.max(260, Math.round(rect.height));
-      setDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-    };
-
-    measure();
-    const ro = new ResizeObserver(measure);
+    fit();
+    const ro = new ResizeObserver(() => fit());
     ro.observe(el);
-    window.addEventListener("resize", measure);
+    const onWinResize = () => fit();
+    window.addEventListener("resize", onWinResize);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("resize", onWinResize);
     };
-  }, []);
+  }, [readyEpoch, fit]);
 
-  // Safe WebGL cleanup on genuine unmount (StrictMode-tolerant)
+  // Sync external yaw changes (e.g. Wardrobe "↻ Спина" toggle)
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      queueMicrotask(() => {
-        if (!mountedRef.current && viewerRef.current) {
-          clearVoxelLayers(voxelCacheRef.current);
-          viewerRef.current.dispose();
-          viewerRef.current = null;
-          setViewer(null);
-        }
-      });
+    lastExternalYawRef.current = targetYaw;
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setPlayerYaw(targetYaw);
+    if (pausedRef.current) paintStill(engine);
+  }, [targetYaw, readyEpoch]);
+
+  // Pause / resume loop cleanly when view inactive or window hidden
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const sync = () => {
+      const hidden = typeof document !== "undefined" && document.hidden;
+      if (paused || hidden) {
+        engine.stop();
+      } else {
+        engine.start();
+      }
     };
-  }, []);
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, [paused, readyEpoch]);
 
-  const handleReady = useCallback(
-    ({ viewer: v, canvasRef }: { viewer: SkinViewer; canvasRef: HTMLCanvasElement }) => {
-      canvasRef.id = canvasId;
-      canvasElRef.current = canvasRef;
-      viewerRef.current = v;
-
-      // Cosmic Studio Lighting: nebula fill + warm sun + cyan & violet rim lights
-      if (v.globalLight) {
-        v.globalLight.color.setHex(0xd0dcff);
-        v.globalLight.intensity = 1.2;
-      }
-      if (v.cameraLight) {
-        v.cameraLight.decay = 0;
-        v.cameraLight.distance = 0;
-        v.cameraLight.color.setHex(0xfff2d6);
-        v.cameraLight.intensity = 2.6;
-        v.cameraLight.position.set(-42, 54, -8);
-
-        try {
-          const cyanRim = v.cameraLight.clone();
-          cyanRim.decay = 0;
-          cyanRim.distance = 0;
-          cyanRim.color.setHex(0x67e8f9);
-          cyanRim.intensity = 0.85;
-          cyanRim.position.set(48, 12, -75);
-          v.camera.add(cyanRim);
-
-          const violetRim = v.cameraLight.clone();
-          violetRim.decay = 0;
-          violetRim.distance = 0;
-          violetRim.color.setHex(0xa78bfa);
-          violetRim.intensity = 0.55;
-          violetRim.position.set(-50, -24, -65);
-          v.camera.add(violetRim);
-        } catch {}
-      }
-
-      // Millida reference full-body framing
-      v.camera.position.set(0, 1.2, 52);
-      if (v.controls) {
-        v.controls.enableZoom = false;
-        v.controls.enablePan = false;
-        v.controls.enableRotate = true;
-        v.controls.rotateSpeed = 0.85;
-        v.controls.target.set(0, -0.6, 0);
-        v.controls.update();
-      }
-      v.fov = 36;
-      v.zoom = 1;
-      v.playerWrapper.rotation.y = currentRotYRef.current;
-
-      setViewer(v);
-    },
-    [canvasId]
-  );
-
-  // Sync skin + slim model + 3D voxel extruded shell layers
+  // Sync skin + slim model + cape
   useEffect(() => {
-    if (!viewer) return;
-    let cancelled = false;
+    const engine = engineRef.current;
+    if (!engine || !readyEpoch) return;
+    let alive = true;
 
-    viewer
-      .loadSkin(resolvedSkinUrl, { model: slim ? "slim" : "default" })
+    engine.setModelType(slim ? SkinModelType.Slim : SkinModelType.Classic);
+    engine
+      .setSkin(resolvedSkinUrl)
       .then(() => {
-        if (cancelled) return;
-        rebuildVoxelLayers(viewer, slim, voxelCacheRef.current);
-        try {
-          viewer.render();
-        } catch {}
+        if (alive) fit();
       })
       .catch(() => {
-        if (cancelled || resolvedSkinUrl === DEFAULT_STEVE_URL) return;
-        viewer
-          .loadSkin(DEFAULT_STEVE_URL, { model: "default" })
+        if (!alive || resolvedSkinUrl === DEFAULT_STEVE_URL) return;
+        engine
+          .setSkin(DEFAULT_STEVE_URL)
           .then(() => {
-            if (cancelled) return;
-            rebuildVoxelLayers(viewer, false, voxelCacheRef.current);
-            try {
-              viewer.render();
-            } catch {}
+            if (alive) fit();
           })
           .catch(() => {});
       });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [viewer, resolvedSkinUrl, slim]);
-
-  // Pause rendering cleanly when screen is inactive or game is running
-  useEffect(() => {
-    if (!viewer) return;
-    viewer.renderPaused = paused;
-    if (!paused) {
-      try {
-        viewer.render();
-      } catch {}
+    if (resolvedCapeUrl) {
+      engine
+        .setCape(resolvedCapeUrl)
+        .then(() => {
+          if (alive) fit();
+        })
+        .catch(() => {});
+    } else {
+      engine.clearCape();
     }
-  }, [viewer, paused]);
 
-  // Pose animation loop (HeroIdleAnimation, Dab/Hero, Walk, Wave + Nudge + Head Look)
+    return () => {
+      alive = false;
+    };
+  }, [resolvedSkinUrl, resolvedCapeUrl, slim, readyEpoch, fit]);
+
+  // Animations: HeroIdleAnimation + Millida IDLE_SHOW cycle in idle, or explicit pose
   useEffect(() => {
-    if (!viewer) return;
-
-    const resetLimbs = (
-      s: SkinViewer["playerObject"]["skin"],
-      player: SkinViewer["playerObject"]
-    ) => {
-      player.position.set(0, 0, 0);
-      player.rotation.x = 0;
-      player.rotation.z = 0;
-      const parts = [
-        s.head,
-        s.body,
-        s.rightArm,
-        s.leftArm,
-        s.rightLeg,
-        s.leftLeg,
-      ];
-      for (const p of parts) {
-        p.rotation.set(0, 0, 0);
-      }
-    };
-
-    const stepWrapperYaw = () => {
-      const diff = targetRotYRef.current - currentRotYRef.current;
-      if (Math.abs(diff) > 0.001) {
-        currentRotYRef.current += diff * 0.14;
-        viewer.playerWrapper.rotation.y = currentRotYRef.current;
-      }
-    };
-
-    const applyNudgeOverlay = (
-      player: SkinViewer["playerObject"],
-      s: SkinViewer["playerObject"]["skin"]
-    ) => {
-      if (nudgeElapsedRef.current < 0) return;
-      const now = performance.now();
-      const dt = Math.min(
-        0.05,
-        Math.max(0, (now - nudgeLastTimeRef.current) / 1000)
-      );
-      nudgeLastTimeRef.current = now;
-      nudgeElapsedRef.current += dt;
-      const u = nudgeElapsedRef.current / 1.25;
-      if (u >= 1) {
-        nudgeElapsedRef.current = -1;
-        return;
-      }
-      let push: number;
-      if (u < 0.2) {
-        const x = u / 0.2;
-        push = x * x * (3 - 2 * x);
-      } else if (u < 0.34) {
-        push = 1;
-      } else {
-        const x = (u - 0.34) / 0.66;
-        push = 1 - x * x * (3 - 2 * x);
-      }
-      const shakeEnv =
-        push * (u < 0.55 ? 1 : Math.max(0, 1 - (u - 0.55) / 0.35));
-      const shake = Math.sin(u * Math.PI * 10) * shakeEnv;
-
-      player.position.z -= 1.45 * push;
-      player.position.y += 0.22 * push;
-      player.rotation.x -= 0.28 * push;
-      player.rotation.z += shake * 0.05;
-
-      s.body.rotation.x -= 0.16 * push;
-      s.head.rotation.y += shake * 0.4;
-      s.head.rotation.z += shake * 0.2;
-      s.head.rotation.x -= 0.1 * push + Math.abs(shake) * 0.05;
-      s.leftArm.rotation.x -= 0.5 * push;
-      s.rightArm.rotation.x -= 0.45 * push;
-      s.leftArm.rotation.z += 0.32 * push;
-      s.rightArm.rotation.z -= 0.32 * push;
-      if (player.cape) player.cape.rotation.x += 0.14 * push;
-    };
+    const engine = engineRef.current;
+    if (!engine || !readyEpoch) return;
 
     if (pose === "walk") {
-      viewer.animation = new FunctionAnimation((player, progress) => {
-        stepWrapperYaw();
-        const s = player.skin;
-        resetLimbs(s, player);
-        const t = progress * 5.2;
-        const swing = Math.sin(t) * 0.52;
-
-        smoothYawRef.current += (mouseYawRef.current - smoothYawRef.current) * 0.1;
-        s.head.rotation.y = smoothYawRef.current * 0.45 + Math.sin(t * 0.5) * 0.05;
-        s.head.rotation.x = Math.cos(t * 2) * 0.03;
-
-        s.leftLeg.rotation.x = swing;
-        s.rightLeg.rotation.x = -swing;
-        s.leftArm.rotation.x = -swing * 0.9;
-        s.rightArm.rotation.x = swing * 0.9;
-        s.leftArm.rotation.z = 0.07;
-        s.rightArm.rotation.z = -0.07;
-
-        if (player.cape) {
-          player.cape.rotation.x = 0.32 + Math.abs(swing) * 0.22;
-        }
-      });
+      busyRef.current = true;
+      engine.setAnimation(new WalkAnimation());
+      if (pausedRef.current) paintStill(engine);
       return;
     }
-
-    if (pose === "hero") {
-      viewer.animation = new FunctionAnimation((player, progress) => {
-        stepWrapperYaw();
-        const s = player.skin;
-        resetLimbs(s, player);
-        const pulse = Math.sin(progress * 2.4) * 0.045;
-
-        s.head.rotation.x = 0.44 + pulse * 0.4;
-        s.head.rotation.y = -0.34;
-        s.head.rotation.z = -0.08;
-
-        s.rightArm.rotation.x = -1.38 + pulse;
-        s.rightArm.rotation.z = 1.06;
-        s.rightArm.rotation.y = 0.18;
-
-        s.leftArm.rotation.x = -2.06 - pulse;
-        s.leftArm.rotation.z = 0.56;
-        s.leftArm.rotation.y = -0.12;
-
-        s.rightLeg.rotation.x = -0.12;
-        s.rightLeg.rotation.z = -0.04;
-        s.leftLeg.rotation.x = 0.14;
-        s.leftLeg.rotation.z = 0.05;
-
-        if (player.cape) {
-          player.cape.rotation.x = 0.34 + Math.sin(progress * 2.4) * 0.05;
-        }
-      });
-      return;
-    }
-
     if (pose === "wave") {
-      viewer.animation = new FunctionAnimation((player, progress) => {
-        stepWrapperYaw();
-        const s = player.skin;
-        resetLimbs(s, player);
-        smoothYawRef.current += (mouseYawRef.current - smoothYawRef.current) * 0.12;
-        smoothPitchRef.current +=
-          (mousePitchRef.current - smoothPitchRef.current) * 0.12;
-
-        s.head.rotation.y = smoothYawRef.current * 0.55;
-        s.head.rotation.x = smoothPitchRef.current * 0.4 - 0.05;
-
-        s.rightArm.rotation.x = -2.62;
-        s.rightArm.rotation.z = -0.34 + Math.sin(progress * 8.0) * 0.28;
-        s.leftArm.rotation.z = 0.08 + Math.cos(progress * 2.0) * 0.03;
-
-        if (player.cape) {
-          player.cape.rotation.x = 0.22 + Math.sin(progress * 2.5) * 0.04;
-        }
-      });
+      busyRef.current = false;
+      engine.setAnimation(createSkinAnimation("wave"));
+      if (pausedRef.current) paintStill(engine);
+      return;
+    }
+    if (pose === "hero") {
+      busyRef.current = true;
+      engine.setAnimation(createSkinAnimation("dance"));
+      if (pausedRef.current) paintStill(engine);
       return;
     }
 
-    // Millida HeroIdleAnimation
-    const slimFactor = slim ? 1 : 0;
-    viewer.animation = new FunctionAnimation((player, progress) => {
-      stepWrapperYaw();
-      const s = player.skin;
-      resetLimbs(s, player);
-      smoothYawRef.current += (mouseYawRef.current - smoothYawRef.current) * 0.1;
-      smoothPitchRef.current +=
-        (mousePitchRef.current - smoothPitchRef.current) * 0.1;
+    // Idle mode: HeroIdleAnimation with periodic IDLE_SHOW built-in clips
+    const rest = () => {
+      const e = engineRef.current;
+      if (!e) return;
+      busyRef.current = false;
+      e.setAnimation(createSkinAnimation("idle"));
+    };
+    rest();
+    if (pausedRef.current) {
+      paintStill(engine);
+      return;
+    }
 
-      const t = progress;
-      const breathe = Math.sin(t * 1.35);
-      const wind = Math.sin(t * 2.1) * 0.5 + Math.sin(t * 3.4) * 0.5;
-      const weight = 0.55 + Math.sin(t * 0.35) * 0.45;
+    if (
+      typeof matchMedia === "function" &&
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
 
-      s.body.rotation.x = 0.02 + breathe * 0.025 - slimFactor * 0.01;
-      s.body.rotation.z = (weight - 0.5) * (0.04 + slimFactor * 0.02);
-      s.body.rotation.y = -0.04 + slimFactor * 0.02;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let clipIdx = Math.floor(Math.random() * IDLE_SHOW.length);
 
-      s.head.rotation.y = smoothYawRef.current;
-      s.head.rotation.x = smoothPitchRef.current - 0.03 + breathe * 0.015;
-
-      s.leftArm.rotation.x = -0.04 + breathe * 0.035;
-      s.leftArm.rotation.z = 0.06 + wind * 0.015 - slimFactor * 0.015;
-      s.rightArm.rotation.x = -0.02 + Math.sin(t * 0.9 + 1.2) * 0.035;
-      s.rightArm.rotation.z = -0.06 - weight * 0.02 + slimFactor * 0.015;
-
-      s.leftLeg.rotation.x = -0.03 * weight;
-      s.rightLeg.rotation.x = 0.04 * weight + slimFactor * 0.02;
-      s.leftLeg.rotation.z = 0.015;
-      s.rightLeg.rotation.z = -0.015;
-
-      if (player.cape) {
-        player.cape.rotation.x = 0.22 + wind * 0.05 + breathe * 0.02;
-      }
-      applyNudgeOverlay(player, s);
-    });
-  }, [viewer, pose, slim]);
-
-  // Head tracking, single-click nudge, and double-click hero toggle
-  useEffect(() => {
-    const canvas = canvasElRef.current;
-    if (!canvas) return;
-
-    const onMouseMove = (e: MouseEvent) => {
-      if (!viewerRef.current || viewerRef.current.renderPaused) return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const headCx = rect.left + rect.width * 0.5;
-      const headCy = rect.top + rect.height * 0.28;
-      const nx = Math.max(-1, Math.min(1, (e.clientX - headCx) / 420));
-      const ny = Math.max(-1, Math.min(1, (e.clientY - headCy) / 340));
-      mouseYawRef.current = nx * 0.5;
-      mousePitchRef.current = ny * 0.32;
+    const playNext = () => {
+      const e = engineRef.current;
+      if (!e || !alive) return;
+      const clip = IDLE_SHOW[clipIdx++ % IDLE_SHOW.length];
+      busyRef.current = true;
+      e.setAnimation(createSkinAnimation(clip.id));
+      timer = setTimeout(() => {
+        if (!alive) return;
+        rest();
+        timer = setTimeout(
+          playNext,
+          between(IDLE_SHOW_GAP_MIN, IDLE_SHOW_GAP_MAX)
+        );
+      }, clip.ms);
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 0) pointerDownAtRef.current = { x: e.clientX, y: e.clientY };
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (!pointerDownAtRef.current || e.button !== 0) return;
-      const dist = Math.hypot(
-        e.clientX - pointerDownAtRef.current.x,
-        e.clientY - pointerDownAtRef.current.y
-      );
-      pointerDownAtRef.current = null;
-      if (dist < 5 && poseRef.current === "idle" && nudgeElapsedRef.current < 0) {
-        nudgeElapsedRef.current = 0;
-        nudgeLastTimeRef.current = performance.now();
-      }
-    };
-
-    const onDblClick = () => {
-      if (!onPoseChangeRef.current) return;
-      onPoseChangeRef.current(poseRef.current === "hero" ? "idle" : "hero");
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    canvas.addEventListener("pointerdown", onPointerDown);
-    canvas.addEventListener("pointerup", onPointerUp);
-    canvas.addEventListener("dblclick", onDblClick);
+    timer = setTimeout(
+      playNext,
+      between(IDLE_SHOW_FIRST_MIN, IDLE_SHOW_FIRST_MAX)
+    );
     return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      canvas.removeEventListener("pointerdown", onPointerDown);
-      canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("dblclick", onDblClick);
+      alive = false;
+      busyRef.current = false;
+      if (timer) clearTimeout(timer);
     };
-  }, [viewer]);
+  }, [pose, paused, readyEpoch]);
+
+  // Move floating Nametag smoothly with Steve's head in Lobby
+  useEffect(() => {
+    if (variant !== "lobby" || paused || !readyEpoch) return;
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const el = tagWrapRef.current;
+      const rest = headRestRef.current;
+      const now = headScreen();
+      if (!el || !rest || !now) return;
+      el.style.transform = `translate(${(now.x - rest.x).toFixed(1)}px,${(
+        now.y - rest.y
+      ).toFixed(1)}px)`;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [variant, paused, readyEpoch, headScreen]);
 
   const fallbackNode = (
     <SkinFallback2D
@@ -541,15 +440,87 @@ export function SkinStage({
     <div ref={hostRef} className={`skin-stage-host ${hostClassName}`}>
       {webglOk ? (
         <WebGLErrorBoundary fallback={fallbackNode}>
-          <ReactSkinview3d
-            className={canvasClassName}
-            width={dims.w}
-            height={dims.h}
-            skinUrl={resolvedSkinUrl}
-            capeUrl={resolvedCapeUrl}
-            onReady={handleReady}
-            options={viewerOptions}
-          />
+          <div
+            className="lobby-char"
+            onPointerDown={(e) => {
+              const engine = engineRef.current;
+              if (!engine || e.button !== 0) return;
+              dragRef.current = { x: e.clientX, yaw: engine.playerYaw };
+              pressAtRef.current = { x: e.clientX, y: e.clientY };
+              e.currentTarget.style.cursor = "grabbing";
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+            }}
+            onPointerMove={(e) => {
+              const engine = engineRef.current;
+              const held = dragRef.current;
+              if (engine && held) {
+                engine.setPlayerYaw(
+                  held.yaw + (e.clientX - held.x) * TURN_PER_PIXEL
+                );
+                if (pausedRef.current) paintStill(engine);
+                return;
+              }
+              if (variant !== "lobby") return;
+              const stage = hostRef.current;
+              const ndc = bodyNdcRef.current;
+              if (!stage || !ndc) return;
+              const rect = stage.getBoundingClientRect();
+              const box = lobbyHitBox(ndc, rect.width, rect.height);
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+              const over =
+                x >= box.left &&
+                x <= box.left + box.width &&
+                y >= box.top &&
+                y <= box.top + box.height;
+              e.currentTarget.style.cursor = over ? "pointer" : "grab";
+            }}
+            onPointerUp={(e) => {
+              dragRef.current = null;
+              e.currentTarget.style.cursor = "grab";
+              const p = pressAtRef.current;
+              pressAtRef.current = null;
+              if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) >= 6) {
+                return;
+              }
+              if (variant !== "lobby" || !onBodyClickRef.current) return;
+              const stage = hostRef.current;
+              const ndc = bodyNdcRef.current;
+              if (!stage || !ndc) return;
+              const rect = stage.getBoundingClientRect();
+              const box = lobbyHitBox(ndc, rect.width, rect.height);
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+              if (
+                x >= box.left &&
+                x <= box.left + box.width &&
+                y >= box.top &&
+                y <= box.top + box.height
+              ) {
+                onBodyClickRef.current();
+              }
+            }}
+            onPointerCancel={() => {
+              dragRef.current = null;
+            }}
+          >
+            <canvas
+              key={glEpoch}
+              ref={canvasRef}
+              id={canvasId}
+              className={canvasClassName}
+              aria-label={nick ? `Персонаж ${nick}` : "Персонаж 3D"}
+            />
+            {variant === "lobby" ? (
+              <span ref={tagWrapRef} className="lobby-tag-follow">
+                <Nametag nick={nick} at={tag} />
+              </span>
+            ) : null}
+          </div>
         </WebGLErrorBoundary>
       ) : (
         fallbackNode

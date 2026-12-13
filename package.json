@@ -6,20 +6,28 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build"
+    "build:ui": "vite build",
+    "build:admin": "vite build --config vite.admin.config.ts",
+    "icons": "node --experimental-strip-types scripts/make-icon.ts",
+    "build": "tsc --noEmit && vite build && vite build --config vite.admin.config.ts"
   },
   "dependencies": {
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-skinview3d": "^7.0.0",
-    "skinview3d": "^3.4.1",
+    "skin3d": "0.1.3",
+    "skinview-utils": "0.7.1",
+    "three": "0.182.0",
     "zustand": "^5.0.8"
   },
   "devDependencies": {
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
+    "@types/three": "0.182.0",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.8.3",
     "vite": "^6.2.2"
+  },
+  "overrides": {
+    "three": "0.182.0"
   }
 }

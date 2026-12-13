@@ -2,9 +2,18 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ============================================
-echo   Stellaria Server
+echo   Stellaria Server (Rust)
 echo   Админка: http://127.0.0.1:8765/admin
 echo   Логин: admin / Пароль: stellaria
 echo ============================================
-.\.venv\Scripts\python.exe -m uvicorn server.main:app --host 0.0.0.0 --port 8765
+if not exist "target\release\stellaria-backend.exe" (
+    echo Сборка stellaria-backend ^(Rust Release^)...
+    cargo build --release -p stellaria-backend
+    if errorlevel 1 (
+        echo Ошибка сборки Rust-бэкенда!
+        pause
+        exit /b 1
+    )
+)
+"target\release\stellaria-backend.exe"
 pause

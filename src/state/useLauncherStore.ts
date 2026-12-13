@@ -27,10 +27,10 @@ import type {
 const POSE_ORDER: CharacterPose[] = ["idle", "hero", "walk", "wave"];
 
 export const POSE_LABELS: Record<CharacterPose, string> = {
-  idle: "✦ Дэб",
-  hero: "✦ Ходьба",
-  walk: "✦ Привет",
-  wave: "✦ Стоит",
+  idle: "✦ Покой",
+  hero: "✦ Танец",
+  walk: "✦ Ходьба",
+  wave: "✦ Привет",
 };
 
 interface LauncherStoreState {

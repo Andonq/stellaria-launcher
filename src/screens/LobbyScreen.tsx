@@ -494,7 +494,7 @@ export function LobbyScreen(): React.ReactElement {
           </div>
         </div>
 
-        {/* Center Full-Body 3D Steve Stage (react-skinview3d) */}
+        {/* Center Full-Body 3D Steve Stage (Millida mine3d) */}
         <div className="lobby-char-stage">
           <SkinStage
             canvasId="skin-3d-canvas"
@@ -506,6 +506,9 @@ export function LobbyScreen(): React.ReactElement {
             pose={pose}
             targetYaw={lobbyYaw}
             paused={pauseLobbyStage}
+            nick={user?.username || "Steve"}
+            variant="lobby"
+            onBodyClick={() => void openWardrobe()}
             onPoseChange={setPose}
           />
         </div>
