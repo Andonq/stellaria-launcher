@@ -17,7 +17,11 @@ if not exist "%~dp0dist" mkdir "%~dp0dist"
 copy /Y "%~dp0target\release\stellaria-loader.exe" "%~dp0dist\StellariaLoader.exe" >nul
 copy /Y "%~dp0target\release\stellaria-launcher.exe" "%~dp0dist\StellariaLauncher.exe" >nul
 copy /Y "%~dp0target\release\stellaria-backend.exe" "%~dp0dist\StellariaServer.exe" >nul
-echo Done! Single-file builds in dist\StellariaLoader.exe, dist\StellariaLauncher.exe and dist\StellariaServer.exe
+if exist "%~dp0dist\ui" rmdir /s /q "%~dp0dist\ui"
+xcopy /E /I /Y "%~dp0launcher\ui" "%~dp0dist\ui" >nul
+powershell -NoProfile -Command "Compress-Archive -Path '%~dp0dist\StellariaLauncher.exe','%~dp0dist\ui' -DestinationPath '%~dp0dist\StellariaLauncher-win64.zip' -Force"
+if errorlevel 1 goto fail
+echo Done! Output in dist\StellariaLoader.exe and dist\StellariaLauncher-win64.zip
 pause
 exit /b 0
 :fail

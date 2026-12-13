@@ -1,10 +1,11 @@
 //! Логика автообновления StellariaLoader:
-//! проверка последнего релиза на GitHub, проверка SHA-256 / версии,
-//! потоковая докачка с прогрессом и безопасная замена `StellariaLauncher.exe`.
+//! проверка последнего релиза на GitHub, скачивание `StellariaLauncher-win64.zip`,
+//! проверка SHA-256 и установка в `%LOCALAPPDATA%\Programs\Stellaria` (как стандартные
+//! пользовательские программы Windows без упаковки JS-блобов в секцию `.rdata`).
 
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -14,10 +15,11 @@ use sha2::{Digest, Sha256};
 pub const DEFAULT_RELEASES_API_URL: &str =
     "https://api.github.com/repos/Andonq/stellaria-launcher/releases/latest";
 pub const DEFAULT_DIRECT_DOWNLOAD_URL: &str =
-    "https://github.com/Andonq/stellaria-launcher/releases/latest/download/StellariaLauncher.exe";
-pub const LAUNCHER_ASSET_NAME: &str = "StellariaLauncher.exe";
+    "https://github.com/Andonq/stellaria-launcher/releases/latest/download/StellariaLauncher-win64.zip";
+pub const PACKAGE_ASSET_NAME: &str = "StellariaLauncher-win64.zip";
+pub const LAUNCHER_EXE_NAME: &str = "StellariaLauncher.exe";
 const OLD_BACKUP_NAME: &str = "StellariaLauncher.old.exe";
-const PART_SUFFIX: &str = ".part";
+const ZIP_PART_NAME: &str = "update.zip.part";
 const STATE_FILE_NAME: &str = "loader_state.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,47 +37,35 @@ pub struct ReleaseInfo {
     pub sha256: Option<String>,
 }
 
+/// Каталог установки лаунчера: `%LOCALAPPDATA%\Programs\Stellaria` (или `STELLARIA_INSTALL_DIR`).
 pub fn get_data_dir() -> PathBuf {
+    if let Ok(env_dir) = std::env::var("STELLARIA_INSTALL_DIR") {
+        if !env_dir.trim().is_empty() {
+            return PathBuf::from(env_dir);
+        }
+    }
     if let Ok(env_dir) = std::env::var("STELLARIA_LAUNCHER_DATA_DIR") {
         if !env_dir.trim().is_empty() {
             return PathBuf::from(env_dir);
         }
     }
-    if let Ok(env_dir) = std::env::var("STELLARIA_DATA_DIR") {
-        if !env_dir.trim().is_empty() {
-            return PathBuf::from(env_dir);
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        if !local_app.trim().is_empty() {
+            return PathBuf::from(local_app).join("Programs").join("Stellaria");
         }
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("Stellaria");
-    }
     dirs::home_dir()
-        .map(|h| h.join(".stellaria"))
+        .map(|h| h.join(".stellaria").join("app"))
         .unwrap_or_else(|| PathBuf::from(".stellaria"))
 }
 
-pub fn get_bin_dir(data_dir: &Path) -> PathBuf {
-    let bin = data_dir.join("bin");
-    let _ = fs::create_dir_all(&bin);
-    let old_exe = bin.join(OLD_BACKUP_NAME);
+pub fn get_install_dir(base_dir: &Path) -> PathBuf {
+    let _ = fs::create_dir_all(base_dir);
+    let old_exe = base_dir.join(OLD_BACKUP_NAME);
     if old_exe.exists() {
         let _ = fs::remove_file(old_exe);
     }
-    bin
-}
-
-pub fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
-    let mut f = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    base_dir.to_path_buf()
 }
 
 pub fn read_loader_state(state_path: &Path) -> Option<LoaderState> {
@@ -110,10 +100,10 @@ pub fn parse_release_json(v: &Value) -> Result<ReleaseInfo, String> {
         .find(|item| {
             item.get("name")
                 .and_then(|n| n.as_str())
-                .map(|n| n.eq_ignore_ascii_case(LAUNCHER_ASSET_NAME))
+                .map(|n| n.eq_ignore_ascii_case(PACKAGE_ASSET_NAME))
                 .unwrap_or(false)
         })
-        .ok_or_else(|| format!("В релизе {tag_name} не найден файл {LAUNCHER_ASSET_NAME}"))?;
+        .ok_or_else(|| format!("В релизе {tag_name} не найден архив {PACKAGE_ASSET_NAME}"))?;
 
     let download_url = asset
         .get("browser_download_url")
@@ -139,34 +129,27 @@ pub fn parse_release_json(v: &Value) -> Result<ReleaseInfo, String> {
     })
 }
 
-pub fn is_up_to_date(exe_path: &Path, state_path: &Path, rel: &ReleaseInfo) -> bool {
-    if !exe_path.is_file() {
+pub fn is_up_to_date(install_dir: &Path, state_path: &Path, rel: &ReleaseInfo) -> bool {
+    let exe_path = install_dir.join(LAUNCHER_EXE_NAME);
+    let ui_index = install_dir.join("ui").join("index.html");
+    if !exe_path.is_file() || !ui_index.is_file() {
         return false;
-    }
-    if let Some(expected_sha) = &rel.sha256 {
-        if !expected_sha.is_empty() {
-            return compute_file_sha256(exe_path)
-                .map(|actual| actual.eq_ignore_ascii_case(expected_sha))
-                .unwrap_or(false);
-        }
     }
     let Some(state) = read_loader_state(state_path) else {
         return false;
     };
-    if state.tag_name != rel.tag_name {
-        return false;
+    if let Some(expected_sha) = &rel.sha256 {
+        if !expected_sha.is_empty() {
+            return state.sha256.eq_ignore_ascii_case(expected_sha);
+        }
     }
-    if rel.size > 0 {
-        let len = exe_path.metadata().map(|m| m.len()).unwrap_or(0);
-        return len == rel.size;
-    }
-    true
+    state.tag_name == rel.tag_name && (rel.size == 0 || state.size == rel.size)
 }
 
 fn build_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("StellariaLoader/1.0")
+        .user_agent("StellariaLoader/1.0.3")
         .build()
         .map_err(|e| format!("Ошибка инициализации HTTP-клиента: {e}"))
 }
@@ -192,31 +175,99 @@ pub fn fetch_latest_release(
     parse_release_json(&raw)
 }
 
-pub fn download_with_progress<F>(
+fn safe_rel_path(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    let mut clean = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(s) => clean.push(s),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn replace_file_safely(tmp_src: &Path, dest: &Path) -> Result<(), String> {
+    if fs::rename(tmp_src, dest).is_ok() {
+        return Ok(());
+    }
+    if dest.exists() {
+        if let Some(parent) = dest.parent() {
+            if dest.file_name().and_then(|n| n.to_str()) == Some(LAUNCHER_EXE_NAME) {
+                let backup = parent.join(OLD_BACKUP_NAME);
+                let _ = fs::remove_file(&backup);
+                let _ = fs::rename(dest, &backup);
+            } else {
+                let _ = fs::remove_file(dest);
+            }
+        }
+    }
+    fs::rename(tmp_src, dest).map_err(|e| format!("Не удалось обновить {}: {e}", dest.display()))
+}
+
+fn extract_zip_package(zip_path: &Path, install_dir: &Path) -> Result<(), String> {
+    let f = fs::File::open(zip_path).map_err(|e| format!("Не удалось открыть архив: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(f).map_err(|e| format!("Повреждённый ZIP-архив обновления: {e}"))?;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("Ошибка чтения архива: {e}"))?;
+        let raw_name = entry.name().replace('\\', "/");
+        let Some(rel) = safe_rel_path(&raw_name) else {
+            continue;
+        };
+        let dest = install_dir.join(&rel);
+        if entry.is_dir() || raw_name.ends_with('/') {
+            fs::create_dir_all(&dest)
+                .map_err(|e| format!("Не удалось создать папку {}: {e}", dest.display()))?;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Не удалось создать папку {}: {e}", parent.display()))?;
+        }
+        let tmp_dest = PathBuf::from(format!("{}.tmp", dest.display()));
+        {
+            let mut out = fs::File::create(&tmp_dest)
+                .map_err(|e| format!("Ошибка записи {}: {e}", dest.display()))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Ошибка распаковки {}: {e}", dest.display()))?;
+            out.flush()
+                .map_err(|e| format!("Ошибка сохранения {}: {e}", dest.display()))?;
+        }
+        replace_file_safely(&tmp_dest, &dest)?;
+    }
+    Ok(())
+}
+
+pub fn download_and_install_zip<F>(
     client: &reqwest::blocking::Client,
     url: &str,
     expected_size: u64,
     expected_sha256: Option<&str>,
-    dest_exe: &Path,
+    install_dir: &Path,
     mut progress_cb: F,
 ) -> Result<(String, u64), String>
 where
     F: FnMut(u64, u64),
 {
-    if let Some(parent) = dest_exe.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку bin: {e}"))?;
-    }
+    fs::create_dir_all(install_dir)
+        .map_err(|e| format!("Не удалось создать папку установки: {e}"))?;
 
     let mut resp = client
         .get(url)
         .send()
-        .map_err(|e| format!("Ошибка загрузки лаунчера: {e}"))?;
+        .map_err(|e| format!("Ошибка загрузки архива: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!(
-            "Сервер загрузки вернул HTTP {}",
-            status.as_u16()
-        ));
+        return Err(format!("Сервер загрузки вернул HTTP {}", status.as_u16()));
     }
 
     let total = if expected_size > 0 {
@@ -225,10 +276,10 @@ where
         resp.content_length().unwrap_or(0)
     };
 
-    let part_path = PathBuf::from(format!("{}{}", dest_exe.display(), PART_SUFFIX));
+    let part_path = install_dir.join(ZIP_PART_NAME);
     let result = (|| -> Result<(String, u64), String> {
         let mut out = fs::File::create(&part_path)
-            .map_err(|e| format!("Не удалось создать временный файл обновления: {e}"))?;
+            .map_err(|e| format!("Не удалось создать временный архив: {e}"))?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 65536];
         let mut downloaded: u64 = 0;
@@ -246,16 +297,15 @@ where
             downloaded += n as u64;
             progress_cb(downloaded, total);
         }
-        out.flush()
-            .map_err(|e| format!("Ошибка сброса буфера файла: {e}"))?;
+        out.flush().map_err(|e| format!("Ошибка сброса буфера: {e}"))?;
         drop(out);
 
         if downloaded == 0 {
-            return Err("Скачан пустой файл обновления".to_string());
+            return Err("Скачан пустой архив обновления".to_string());
         }
         if expected_size > 0 && downloaded != expected_size {
             return Err(format!(
-                "Размер файла не совпал (ожидалось {expected_size} Б, получено {downloaded} Б)"
+                "Размер архива не совпал (ожидалось {expected_size} Б, получено {downloaded} Б)"
             ));
         }
 
@@ -263,22 +313,19 @@ where
         if let Some(exp) = expected_sha256.filter(|s| !s.is_empty()) {
             if !actual_sha.eq_ignore_ascii_case(exp) {
                 return Err(format!(
-                    "Проверка целостности SHA-256 не пройдена (ожидалось {exp}, получено {actual_sha})"
+                    "Проверка SHA-256 не пройдена (ожидалось {exp}, получено {actual_sha})"
                 ));
             }
         }
 
-        if let Err(_rename_err) = fs::rename(&part_path, dest_exe) {
-            // На Windows работающий exe нельзя перезаписать напрямую, но можно переименовать в .old
-            if let Some(parent) = dest_exe.parent() {
-                let backup = parent.join(OLD_BACKUP_NAME);
-                let _ = fs::remove_file(&backup);
-                let _ = fs::rename(dest_exe, &backup);
-            }
-            fs::rename(&part_path, dest_exe)
-                .map_err(|e| format!("Не удалось заменить файл лаунчера: {e}"))?;
+        extract_zip_package(&part_path, install_dir)?;
+        let exe_path = install_dir.join(LAUNCHER_EXE_NAME);
+        if !exe_path.is_file() {
+            return Err(format!(
+                "В скачанном архиве не найден {LAUNCHER_EXE_NAME}"
+            ));
         }
-
+        let _ = fs::remove_file(&part_path);
         Ok((actual_sha, downloaded))
     })();
 
@@ -289,7 +336,7 @@ where
 }
 
 pub fn ensure_latest_launcher<F>(
-    data_dir: &Path,
+    base_dir: &Path,
     api_url: &str,
     fallback_direct_url: &str,
     mut progress_cb: F,
@@ -297,9 +344,9 @@ pub fn ensure_latest_launcher<F>(
 where
     F: FnMut(&str, u8),
 {
-    let bin_dir = get_bin_dir(data_dir);
-    let exe_path = bin_dir.join(LAUNCHER_ASSET_NAME);
-    let state_path = bin_dir.join(STATE_FILE_NAME);
+    let install_dir = get_install_dir(base_dir);
+    let exe_path = install_dir.join(LAUNCHER_EXE_NAME);
+    let state_path = install_dir.join(STATE_FILE_NAME);
 
     progress_cb("Проверка обновлений Stellaria...", 8);
     let meta_client = build_client(15)?;
@@ -307,7 +354,7 @@ where
 
     match fetch_latest_release(&meta_client, api_url) {
         Ok(rel) => {
-            if is_up_to_date(&exe_path, &state_path, &rel) {
+            if is_up_to_date(&install_dir, &state_path, &rel) {
                 progress_cb(
                     &format!("Установлена актуальная версия {} · Запуск...", rel.tag_name),
                     100,
@@ -317,12 +364,12 @@ where
 
             progress_cb(&format!("Загрузка обновления {}...", rel.tag_name), 15);
             let tag_label = rel.tag_name.clone();
-            let (sha, size) = download_with_progress(
+            let (sha, size) = download_and_install_zip(
                 &dl_client,
                 &rel.download_url,
                 rel.size,
                 rel.sha256.as_deref(),
-                &exe_path,
+                &install_dir,
                 |done, total| {
                     let pct = if total > 0 {
                         (15 + (done * 80 / total)).min(95) as u8
@@ -352,17 +399,17 @@ where
             Ok(exe_path)
         }
         Err(api_err) => {
-            if exe_path.is_file() {
+            if exe_path.is_file() && install_dir.join("ui").join("index.html").is_file() {
                 progress_cb("Оффлайн-режим: запуск установленного лаунчера...", 100);
                 return Ok(exe_path);
             }
-            progress_cb("Резервная загрузка последней версии с GitHub...", 18);
-            let (sha, size) = download_with_progress(
+            progress_cb("Резервная загрузка с GitHub Releases...", 18);
+            let (sha, size) = download_and_install_zip(
                 &dl_client,
                 fallback_direct_url,
                 0,
                 None,
-                &exe_path,
+                &install_dir,
                 |done, total| {
                     let pct = if total > 0 {
                         (18 + (done * 77 / total)).min(95) as u8
@@ -392,14 +439,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{Cursor, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use zip::write::SimpleFileOptions;
 
     struct MockRelease {
         tag: String,
-        body: Vec<u8>,
+        zip_bytes: Vec<u8>,
+    }
+
+    fn make_mock_zip(exe_bytes: &[u8], html_bytes: &[u8]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("StellariaLauncher.exe", opts).unwrap();
+            zw.write_all(exe_bytes).unwrap();
+            zw.start_file("ui/index.html", opts).unwrap();
+            zw.write_all(html_bytes).unwrap();
+            zw.finish().unwrap();
+        }
+        cursor.into_inner()
     }
 
     fn spawn_mock_github(state: Arc<Mutex<MockRelease>>) -> (String, Arc<AtomicUsize>) {
@@ -427,7 +489,7 @@ mod tests {
 
                     let snap = state.lock().unwrap();
                     let cur_tag = snap.tag.clone();
-                    let cur_body = snap.body.clone();
+                    let cur_body = snap.zip_bytes.clone();
                     drop(snap);
 
                     if cur_tag == "ERROR" {
@@ -446,7 +508,7 @@ mod tests {
                         let json_body = serde_json::json!({
                             "tag_name": cur_tag,
                             "assets": [{
-                                "name": "StellariaLauncher.exe",
+                                "name": "StellariaLauncher-win64.zip",
                                 "size": cur_body.len(),
                                 "digest": format!("sha256:{sha}"),
                                 "browser_download_url": format!("http://{addr}/download/{cur_tag}")
@@ -462,13 +524,15 @@ mod tests {
                     } else if path.starts_with("/download/") {
                         dl_hits.fetch_add(1, Ordering::SeqCst);
                         let hdr = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             cur_body.len()
                         );
                         let _ = stream.write_all(hdr.as_bytes());
                         let _ = stream.write_all(&cur_body);
                     } else {
-                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
                     }
                 });
             }
@@ -478,55 +542,53 @@ mod tests {
     }
 
     #[test]
-    fn loader_installs_skips_when_current_updates_and_supports_offline() {
+    fn loader_extracts_zip_skips_when_current_updates_and_offline() {
         let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
+        let install_dir = tmp.path();
 
         let state = Arc::new(Mutex::new(MockRelease {
-            tag: "v1.0.2".to_string(),
-            body: b"MOCK-STELLARIA-EXE-V1.0.2-PAYLOAD".to_vec(),
+            tag: "v1.0.3".to_string(),
+            zip_bytes: make_mock_zip(b"EXE-V1.0.3", b"<html>v1.0.3</html>"),
         }));
         let (base_url, dl_hits) = spawn_mock_github(state.clone());
         let api_url = format!("{base_url}/releases/latest");
         let direct_url = format!("{base_url}/download/direct");
 
-        // 1. Fresh install downloads v1.0.2
         let mut last_pct = 0u8;
-        let exe1 = ensure_latest_launcher(data_dir, &api_url, &direct_url, |_, pct| {
+        let exe1 = ensure_latest_launcher(install_dir, &api_url, &direct_url, |_, pct| {
             last_pct = pct;
         })
         .unwrap();
         assert_eq!(last_pct, 100);
         assert_eq!(dl_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read(&exe1).unwrap(), b"EXE-V1.0.3");
         assert_eq!(
-            fs::read(&exe1).unwrap(),
-            b"MOCK-STELLARIA-EXE-V1.0.2-PAYLOAD"
+            fs::read(install_dir.join("ui").join("index.html")).unwrap(),
+            b"<html>v1.0.3</html>"
         );
 
-        // 2. Second launch skips download when SHA-256 matches
-        let exe2 = ensure_latest_launcher(data_dir, &api_url, &direct_url, |_, _| {}).unwrap();
+        let exe2 = ensure_latest_launcher(install_dir, &api_url, &direct_url, |_, _| {}).unwrap();
         assert_eq!(exe2, exe1);
         assert_eq!(dl_hits.load(Ordering::SeqCst), 1);
 
-        // 3. New release v1.0.3 triggers download and atomic replacement
         {
             let mut s = state.lock().unwrap();
-            s.tag = "v1.0.3".to_string();
-            s.body = b"MOCK-STELLARIA-EXE-V1.0.3-UPDATED-PAYLOAD".to_vec();
+            s.tag = "v1.0.4".to_string();
+            s.zip_bytes = make_mock_zip(b"EXE-V1.0.4", b"<html>v1.0.4</html>");
         }
-        let exe3 = ensure_latest_launcher(data_dir, &api_url, &direct_url, |_, _| {}).unwrap();
+        let exe3 = ensure_latest_launcher(install_dir, &api_url, &direct_url, |_, _| {}).unwrap();
         assert_eq!(dl_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read(&exe3).unwrap(), b"EXE-V1.0.4");
         assert_eq!(
-            fs::read(&exe3).unwrap(),
-            b"MOCK-STELLARIA-EXE-V1.0.3-UPDATED-PAYLOAD"
+            fs::read(install_dir.join("ui").join("index.html")).unwrap(),
+            b"<html>v1.0.4</html>"
         );
 
-        // 4. Offline / 503 API falls back cleanly to cached executable
         {
             let mut s = state.lock().unwrap();
             s.tag = "ERROR".to_string();
         }
-        let exe4 = ensure_latest_launcher(data_dir, &api_url, &direct_url, |_, _| {}).unwrap();
+        let exe4 = ensure_latest_launcher(install_dir, &api_url, &direct_url, |_, _| {}).unwrap();
         assert_eq!(exe4, exe3);
         assert_eq!(dl_hits.load(Ordering::SeqCst), 2);
     }

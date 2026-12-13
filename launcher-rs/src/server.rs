@@ -25,10 +25,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-mod embedded_ui {
-    include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
-}
-
 use crate::api_client::StellariaApiClient;
 use crate::config::{self, AuthData, LauncherConfig};
 use crate::ely;
@@ -542,28 +538,16 @@ async fn launcher_ping(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value> {
 
 async fn index(State(rt): State<Arc<LauncherRuntime>>) -> Response {
     rt.touch_ui();
-    let has_ui_override = std::env::var("STELLARIA_UI_DIR")
-        .ok()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
     let disk_index = rt.ui_dir.join("index.html");
-    let bytes_opt = if has_ui_override && disk_index.is_file() {
-        fs::read(&disk_index).ok()
-    } else if let Some((embedded, _)) = embedded_ui::get_embedded_ui("index.html") {
-        Some(embedded.to_vec())
-    } else {
-        fs::read(&disk_index).ok()
-    };
-
-    match bytes_opt {
-        Some(bytes) => Response::builder()
+    match fs::read(&disk_index) {
+        Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-cache")
             .body(Body::from(bytes))
             .unwrap_or_else(|_| Response::new(Body::empty())),
-        None => Response::builder()
+        Err(_) => Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .body(Body::from("UI не найден"))
+            .body(Body::from("UI не найден (проверьте наличие папки ui/)"))
             .unwrap_or_else(|_| Response::new(Body::empty())),
     }
 }
@@ -605,35 +589,13 @@ async fn serve_static_ui(
             .unwrap_or_else(|_| Response::new(Body::empty()));
     }
 
-    let has_ui_override = std::env::var("STELLARIA_UI_DIR")
-        .ok()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
     let disk_path = rt.ui_dir.join(&clean);
-
-    if has_ui_override && disk_path.is_file() {
-        if let Ok(bytes) = fs::read(&disk_path) {
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, mime_from_path(&clean))
-                .body(Body::from(bytes))
-                .unwrap_or_else(|_| Response::new(Body::empty()));
-        }
-    }
-
-    if let Some((bytes, mime)) = embedded_ui::get_embedded_ui(&clean) {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime)
-            .body(Body::from(bytes))
-            .unwrap_or_else(|_| Response::new(Body::empty()));
-    }
-
     if disk_path.is_file() {
         if let Ok(bytes) = fs::read(&disk_path) {
             return Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, mime_from_path(&clean))
+                .header(header::CACHE_CONTROL, "no-cache")
                 .body(Body::from(bytes))
                 .unwrap_or_else(|_| Response::new(Body::empty()));
         }
@@ -2080,34 +2042,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn embedded_ui_serves_without_disk_folder() {
-        assert!(embedded_ui::get_embedded_ui("index.html").is_some());
-        assert!(embedded_ui::get_embedded_ui("assets/steve.png").is_some());
-
-        let tmp = tempfile::tempdir().unwrap();
-        let mut rt = LauncherRuntime::new();
-        rt.ui_dir = tmp.path().to_path_buf();
-        let app = build_app(Arc::new(rt));
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = reqwest::Client::new();
-        let idx = client.get(format!("http://{addr}/")).send().await.unwrap();
-        assert_eq!(idx.status(), 200);
-        let html = idx.text().await.unwrap();
-        assert!(html.contains("<html"));
-
-        let steve = client
-            .get(format!("http://{addr}/static/assets/steve.png"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(steve.status(), 200);
-
-        srv.abort();
+    async fn ui_dir_serves_steve_without_cache() {
+        let dir = resolve_ui_dir();
+        let steve_path = dir.join("assets").join("steve.png");
+        assert!(steve_path.is_file(), "steve.png missing at {}", steve_path.display());
+        assert_eq!(fs::metadata(&steve_path).unwrap().len(), 2546);
     }
 }
