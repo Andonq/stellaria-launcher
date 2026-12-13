@@ -1,0 +1,18 @@
+services:
+  stellaria-server:
+    build: .
+    container_name: stellaria-server
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./server_data:/data
+    environment:
+      STELLARIA_HOST: "0.0.0.0"
+      STELLARIA_PORT: "8765"
+      STELLARIA_SERVER_DATA_DIR: "/data"
+      # Замените на ваш IP или домен (например https://stellaria.example.com)
+      STELLARIA_PUBLIC_URL: "http://YOUR_VPS_IP:8765"
+      STELLARIA_ADMIN_USER: "admin"
+      # ОБЯЗАТЕЛЬНО смените пароль админки перед запуском!
+      STELLARIA_ADMIN_PASS: "CHANGE_ME_STRONG_PASSWORD"

@@ -1,0 +1,70 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run build
+      - name: Build Windows binaries
+        env:
+          STELLARIA_DEFAULT_SERVER_URL: ${{ vars.STELLARIA_DEFAULT_SERVER_URL }}
+        run: cargo build --release --workspace
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          Copy-Item target\release\stellaria-launcher.exe release-artifacts\StellariaLauncher.exe
+          Copy-Item target\release\stellaria-backend.exe release-artifacts\StellariaServer.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: release-artifacts/*
+
+  build-linux-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run build
+      - run: cargo build --release -p stellaria-backend
+      - name: Package Linux server binary
+        run: |
+          mkdir -p release-artifacts
+          cp target/release/stellaria-backend release-artifacts/stellaria-backend-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-server
+          path: release-artifacts/*
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux-server]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
