@@ -20,6 +20,7 @@ pub struct StellariaApiClient {
     base_url: String,
     token: String,
     client: reqwest::Client,
+    download_client: reqwest::Client,
 }
 
 impl StellariaApiClient {
@@ -27,14 +28,30 @@ impl StellariaApiClient {
     /// (зеркало `rstrip("/")`).
     pub fn new(base_url: &str, token: &str) -> Self {
         let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(12))
             .timeout(DEFAULT_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let download_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
+            .pool_max_idle_per_host(8)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token: token.to_string(),
             client,
+            download_client,
         }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     /// Заголовок `Authorization: Bearer <token>` при непустом токене
@@ -203,8 +220,7 @@ impl StellariaApiClient {
     }
 
     /// Потоковое скачивание файла сборки в `dest` через `.part`
-    /// (зеркало `download_modpack_file`). `on_chunk` вызывается на каждый
-    /// прочитанный блок.
+    /// (с пулом соединений и 3 попытками при сетевом сбое).
     pub async fn download_modpack_file(
         &self,
         pack_id: &str,
@@ -217,28 +233,69 @@ impl StellariaApiClient {
             let _ = std::fs::create_dir_all(parent);
         }
         let tmp = part_path(dest);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        let req = self.apply_auth(client.get(&url));
-        let mut resp = req.send().await.map_err(|_| self.conn_error())?;
-        if resp.status().as_u16() >= 400 {
+        let backoffs = [300u64, 800, 1500];
+        let mut last_err: Option<Error> = None;
+
+        for (attempt, delay_ms) in std::iter::once(0u64)
+            .chain(backoffs.iter().copied())
+            .enumerate()
+        {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let req = self.apply_auth(self.download_client.get(&url));
+            let mut resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("download_modpack_file {rel_path} attempt {}: {e}", attempt + 1);
+                    last_err = Some(self.conn_error());
+                    continue;
+                }
+            };
             let code = resp.status().as_u16();
-            return Err(Error::Api {
-                message: format!("Ошибка скачивания {rel_path}: HTTP {code}"),
-                status_code: code,
-            });
+            if code >= 500 || code == 429 {
+                tracing::warn!("download_modpack_file {rel_path} HTTP {code} attempt {}", attempt + 1);
+                last_err = Some(Error::Api {
+                    message: format!("Ошибка скачивания {rel_path}: HTTP {code}"),
+                    status_code: code,
+                });
+                continue;
+            }
+            if code >= 400 {
+                return Err(Error::Api {
+                    message: format!("Ошибка скачивания {rel_path}: HTTP {code}"),
+                    status_code: code,
+                });
+            }
+
+            let mut file = std::fs::File::create(&tmp)?;
+            use std::io::Write;
+            let mut stream_err: Option<Error> = None;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        file.write_all(&chunk)?;
+                        on_chunk(chunk.len());
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!("download_modpack_file stream {rel_path} attempt {}: {e}", attempt + 1);
+                        stream_err = Some(self.conn_error());
+                        break;
+                    }
+                }
+            }
+            drop(file);
+            if let Some(err) = stream_err {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = Some(err);
+                continue;
+            }
+            std::fs::rename(&tmp, dest)?;
+            return Ok(());
         }
-        let mut file = std::fs::File::create(&tmp)?;
-        use std::io::Write;
-        while let Some(chunk) = resp.chunk().await? {
-            file.write_all(&chunk)?;
-            on_chunk(chunk.len());
-        }
-        drop(file);
-        std::fs::rename(&tmp, dest)?;
-        Ok(())
+
+        Err(last_err.unwrap_or_else(|| self.conn_error()))
     }
 
     /// `GET /api/rooms` → массив комнат (зеркало `list_rooms`).

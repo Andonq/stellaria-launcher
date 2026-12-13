@@ -212,6 +212,113 @@ pub fn ensure_authlib_injector_sync(progress: &Option<ProgressCb>) -> Result<Pat
     Ok(jar_path)
 }
 
+async fn download_server_file_with_retry(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    pack_id: &str,
+    rel_path: &str,
+    dest: &Path,
+    done_bytes: Arc<std::sync::atomic::AtomicI64>,
+) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let url = format!(
+        "{}/api/modpacks/{}/files/{}",
+        base_url.trim_end_matches('/'),
+        pack_id,
+        rel_path
+    );
+    let tmp_path = PathBuf::from(format!("{}.part", path_str(dest)));
+    let backoffs = [0u64, 300, 800, 1500];
+    let mut last_err: Option<Error> = None;
+
+    for (attempt, delay_ms) in backoffs.iter().copied().enumerate() {
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        let mut req = client.get(&url);
+        if !token.is_empty() {
+            req = req.bearer_auth(token);
+        }
+        let mut resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("download_server_file {rel_path} attempt {}: {e}", attempt + 1);
+                last_err = Some(Error::Api {
+                    message: format!(
+                        "Не удалось подключиться к серверу Stellaria ({base_url}). Проверьте, запущен ли сервер."
+                    ),
+                    status_code: 502,
+                });
+                continue;
+            }
+        };
+        let code = resp.status().as_u16();
+        if code >= 500 || code == 429 {
+            tracing::warn!("download_server_file {rel_path} HTTP {code} attempt {}", attempt + 1);
+            last_err = Some(Error::Api {
+                message: format!("Ошибка скачивания {rel_path}: HTTP {code}"),
+                status_code: code,
+            });
+            continue;
+        }
+        if code >= 400 {
+            return Err(Error::Api {
+                message: format!("Ошибка скачивания {rel_path}: HTTP {code}"),
+                status_code: code,
+            });
+        }
+
+        let mut file = fs::File::create(&tmp_path)?;
+        let mut attempt_bytes: i64 = 0;
+        let mut stream_err: Option<Error> = None;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    file.write_all(&chunk)?;
+                    let n = chunk.len() as i64;
+                    attempt_bytes += n;
+                    done_bytes.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!("download_server_file stream {rel_path} attempt {}: {e}", attempt + 1);
+                    stream_err = Some(Error::Api {
+                        message: format!(
+                            "Сбой при скачивании {rel_path} с {base_url}. Проверьте соединение."
+                        ),
+                        status_code: 502,
+                    });
+                    break;
+                }
+            }
+        }
+        drop(file);
+        if let Some(err) = stream_err {
+            let _ = fs::remove_file(&tmp_path);
+            if attempt_bytes > 0 {
+                done_bytes.fetch_sub(attempt_bytes, std::sync::atomic::Ordering::Relaxed);
+            }
+            last_err = Some(err);
+            continue;
+        }
+        fs::rename(&tmp_path, dest)?;
+        return Ok(());
+    }
+
+    Err(last_err.unwrap_or_else(|| Error::Api {
+        message: format!(
+            "Не удалось подключиться к серверу Stellaria ({base_url}). Проверьте, запущен ли сервер."
+        ),
+        status_code: 502,
+    }))
+}
+
 /// Асинхронная обёртка [`ensure_authlib_injector_sync`].
 pub async fn ensure_authlib_injector(progress: Option<ProgressCb>) -> Result<PathBuf> {
     tokio::task::spawn_blocking(move || ensure_authlib_injector_sync(&progress))
@@ -431,23 +538,60 @@ pub async fn sync_modpack(
         .sum::<i64>()
         .max(1);
     let done_bytes = Arc::new(std::sync::atomic::AtomicI64::new(0));
-    // Файлы с сервера — последовательно (зеркало `for entry in server_todo`).
-    let mut done_count = 0usize;
-    for (dest, _entry, rel) in &server_todo {
-        done_count += 1;
-        let pct = (15
-            + done_bytes.load(std::sync::atomic::Ordering::Relaxed) * 40 / total_bytes)
-            .clamp(15, 55) as u64;
-        report(
-            &progress,
-            &format!("Скачивание ({done_count}/{total_count}): {rel}"),
-            pct,
-        );
-        let d = done_bytes.clone();
-        api.download_modpack_file(pack_id, rel, dest, move |n| {
-            d.fetch_add(n as i64, std::sync::atomic::Ordering::Relaxed);
-        })
-        .await?;
+    let server_done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    if !server_todo.is_empty() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(6));
+        let mut handles = Vec::with_capacity(server_todo.len());
+        let base_url = api.base_url().to_string();
+        let token = api.token().to_string();
+        let dl_client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(300))
+            .pool_max_idle_per_host(8)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        for (dest, _entry, rel) in server_todo {
+            let permit = sem
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| Error::msg(format!("semaphore: {e}")))?;
+            let client = dl_client.clone();
+            let base_url = base_url.clone();
+            let token = token.clone();
+            let pack_id = pack_id.to_string();
+            let d = done_bytes.clone();
+            let sd = server_done.clone();
+            let prog = progress.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = permit;
+                let done_idx = sd.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let pct = (15
+                    + d.load(std::sync::atomic::Ordering::Relaxed) * 40 / total_bytes)
+                    .clamp(15, 55) as u64;
+                report(
+                    &prog,
+                    &format!("Скачивание ({done_idx}/{total_count}): {rel}"),
+                    pct,
+                );
+                download_server_file_with_retry(
+                    &client,
+                    &base_url,
+                    &token,
+                    &pack_id,
+                    &rel,
+                    &dest,
+                    d,
+                )
+                .await
+            }));
+        }
+        for h in handles {
+            if let Ok(Err(e)) = h.await {
+                return Err(e);
+            }
+        }
     }
 
     // Внешние файлы (CDN) — параллельно, семафор на 6 (зеркало `Semaphore(6)`).
