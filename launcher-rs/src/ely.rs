@@ -21,6 +21,7 @@ const DEFAULT_OAUTH_AUTHORIZE_URL: &str = "https://account.ely.by/oauth2/v1";
 const DEFAULT_OAUTH_TOKEN_URL: &str = "https://account.ely.by/api/oauth2/v1/token";
 const DEFAULT_ACCOUNT_INFO_URL: &str = "https://account.ely.by/api/account/v1/info";
 const DEFAULT_SKINSYSTEM_BASE_URL: &str = "https://skinsystem.ely.by";
+const DEFAULT_AUTHSERVER_BASE_URL: &str = "https://authserver.ely.by";
 const MAX_TEXTURE_BYTES: usize = 4 * 1024 * 1024;
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -30,6 +31,7 @@ pub struct ElyEndpoints {
     pub oauth_token_url: String,
     pub account_info_url: String,
     pub skinsystem_base_url: String,
+    pub authserver_base_url: String,
 }
 
 impl Default for ElyEndpoints {
@@ -39,6 +41,7 @@ impl Default for ElyEndpoints {
             oauth_token_url: DEFAULT_OAUTH_TOKEN_URL.to_string(),
             account_info_url: DEFAULT_ACCOUNT_INFO_URL.to_string(),
             skinsystem_base_url: DEFAULT_SKINSYSTEM_BASE_URL.to_string(),
+            authserver_base_url: DEFAULT_AUTHSERVER_BASE_URL.to_string(),
         }
     }
 }
@@ -57,8 +60,44 @@ impl ElyEndpoints {
             oauth_token_url: env_or("ELY_OAUTH_TOKEN_URL", DEFAULT_OAUTH_TOKEN_URL),
             account_info_url: env_or("ELY_ACCOUNT_INFO_URL", DEFAULT_ACCOUNT_INFO_URL),
             skinsystem_base_url: env_or("ELY_SKINSYSTEM_BASE_URL", DEFAULT_SKINSYSTEM_BASE_URL),
+            authserver_base_url: env_or("ELY_AUTHSERVER_URL", DEFAULT_AUTHSERVER_BASE_URL),
         }
     }
+}
+
+pub fn normalize_uuid(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let hex: String = trimmed
+        .chars()
+        .filter(|c| *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &hex[0..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32]
+        )
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ElyYggdrasilSession {
+    pub access_token: String,
+    pub client_token: String,
+    pub username: String,
+    pub uuid: String,
+}
+
+#[derive(Debug)]
+pub enum ElyDirectLoginError {
+    TotpRequired(String),
+    Api(Error),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -106,7 +145,7 @@ pub fn http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Строит URL OAuth 2.0 авторизации Ely.by со скоупами `account_info minecraft_server_session`.
+/// Строит URL OAuth 2.0 авторизации Ely.by со скоупами `account_info offline_access minecraft_server_session`.
 pub fn build_authorize_url(
     endpoints: &ElyEndpoints,
     client_id: &str,
@@ -119,12 +158,14 @@ pub fn build_authorize_url(
         .append_pair("client_id", client_id.trim())
         .append_pair("redirect_uri", redirect_uri.trim())
         .append_pair("response_type", "code")
-        .append_pair("scope", "account_info minecraft_server_session")
+        .append_pair("scope", "account_info offline_access minecraft_server_session")
+        .append_pair("prompt", "select_account")
         .append_pair("state", state.trim());
     Ok(url.to_string())
 }
 
 /// Обменивает `code` авторизации на OAuth `access_token`.
+/// Для Desktop-приложений Ely.by `client_secret` не обязателен.
 pub async fn exchange_code_for_token(
     client: &reqwest::Client,
     endpoints: &ElyEndpoints,
@@ -133,15 +174,23 @@ pub async fn exchange_code_for_token(
     redirect_uri: &str,
     code: &str,
 ) -> Result<ElyTokenResponse> {
+    let cid = client_id.trim();
+    let sec = client_secret.trim();
+    let redir = redirect_uri.trim();
+    let c = code.trim();
+    let mut form: Vec<(&str, &str)> = vec![
+        ("client_id", cid),
+        ("redirect_uri", redir),
+        ("code", c),
+        ("grant_type", "authorization_code"),
+    ];
+    if !sec.is_empty() && sec != crate::config::DEFAULT_ELY_CLIENT_SECRET {
+        form.push(("client_secret", sec));
+    }
+
     let resp = client
         .post(&endpoints.oauth_token_url)
-        .form(&[
-            ("client_id", client_id.trim()),
-            ("client_secret", client_secret.trim()),
-            ("redirect_uri", redirect_uri.trim()),
-            ("code", code.trim()),
-            ("grant_type", "authorization_code"),
-        ])
+        .form(&form)
         .send()
         .await
         .map_err(|e| Error::Api {
@@ -172,6 +221,304 @@ pub async fn exchange_code_for_token(
         message: format!("Некорректный ответ Ely.by token API: {e}"),
         status_code: 502,
     })
+}
+
+/// Обновляет OAuth2 `access_token` через `refresh_token`.
+pub async fn refresh_oauth_token(
+    client: &reqwest::Client,
+    endpoints: &ElyEndpoints,
+    client_id: &str,
+    client_secret: &str,
+    refresh_token: &str,
+) -> Result<ElyTokenResponse> {
+    let cid = client_id.trim();
+    let sec = client_secret.trim();
+    let rt = refresh_token.trim();
+    let mut form: Vec<(&str, &str)> = vec![
+        ("client_id", cid),
+        ("refresh_token", rt),
+        ("grant_type", "refresh_token"),
+    ];
+    if !sec.is_empty() && sec != crate::config::DEFAULT_ELY_CLIENT_SECRET {
+        form.push(("client_secret", sec));
+    }
+
+    let resp = client
+        .post(&endpoints.oauth_token_url)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| Error::Api {
+            message: format!("Ошибка обновления токена Ely.by OAuth: {e}"),
+            status_code: 502,
+        })?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(Error::Api {
+            message: format!("Сессия Ely.by OAuth истекла (HTTP {})", status.as_u16()),
+            status_code: status.as_u16(),
+        });
+    }
+
+    resp.json::<ElyTokenResponse>().await.map_err(|e| Error::Api {
+        message: format!("Некорректный ответ Ely.by refresh token API: {e}"),
+        status_code: 502,
+    })
+}
+
+/// Прямая авторизация в лаунчере через Yggdrasil API Ely.by (`POST /auth/authenticate`).
+/// Поддерживает 2FA (`password:totp`) согласно https://docs.ely.by/ru/minecraft-auth.html.
+pub async fn authenticate_yggdrasil(
+    client: &reqwest::Client,
+    endpoints: &ElyEndpoints,
+    login: &str,
+    password: &str,
+    totp_code: Option<&str>,
+    client_token: &str,
+) -> std::result::Result<ElyYggdrasilSession, ElyDirectLoginError> {
+    let url = format!(
+        "{}/auth/authenticate",
+        endpoints.authserver_base_url.trim_end_matches('/')
+    );
+    let combined_password = match totp_code.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(code) => format!("{password}:{code}"),
+        None => password.to_string(),
+    };
+    let payload = serde_json::json!({
+        "username": login.trim(),
+        "password": combined_password,
+        "clientToken": client_token.trim(),
+        "requestUser": true,
+    });
+
+    let resp = client.post(&url).json(&payload).send().await.map_err(|e| {
+        ElyDirectLoginError::Api(Error::Api {
+            message: format!("Не удалось подключиться к authserver.ely.by: {e}"),
+            status_code: 502,
+        })
+    })?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let err_msg = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("errorMessage")
+                    .or_else(|| v.get("message"))
+                    .or_else(|| v.get("error"))
+                    .and_then(|x| x.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_default();
+        let lower = err_msg.to_ascii_lowercase();
+        if lower.contains("two factor") {
+            return Err(ElyDirectLoginError::TotpRequired(
+                "Аккаунт защищён двухфакторной аутентификацией (2FA). Введите 6-значный код."
+                    .to_string(),
+            ));
+        }
+        let message = if lower.contains("invalid credentials") {
+            "Неверный E-mail/ник, пароль или код 2FA Ely.by".to_string()
+        } else if !err_msg.is_empty() {
+            err_msg
+        } else {
+            format!("Ely.by вернул ошибку HTTP {}", status.as_u16())
+        };
+        return Err(ElyDirectLoginError::Api(Error::Api {
+            message,
+            status_code: status.as_u16(),
+        }));
+    }
+
+    let raw: Value = resp.json().await.map_err(|e| {
+        ElyDirectLoginError::Api(Error::Api {
+            message: format!("Некорректный ответ authserver.ely.by: {e}"),
+            status_code: 502,
+        })
+    })?;
+
+    let access_token = raw
+        .get("accessToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ElyDirectLoginError::Api(Error::Api {
+                message: "Ely.by не вернул accessToken".to_string(),
+                status_code: 502,
+            })
+        })?
+        .to_string();
+
+    let resp_client_token = raw
+        .get("clientToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| client_token.trim())
+        .to_string();
+
+    let profile = raw
+        .get("selectedProfile")
+        .or_else(|| raw.get("availableProfiles").and_then(|a| a.get(0)))
+        .ok_or_else(|| {
+            ElyDirectLoginError::Api(Error::Api {
+                message: "Ely.by не вернул игровой профиль (selectedProfile)".to_string(),
+                status_code: 502,
+            })
+        })?;
+
+    let username = profile
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ElyDirectLoginError::Api(Error::Api {
+                message: "В профиле Ely.by отсутствует ник игрока".to_string(),
+                status_code: 502,
+            })
+        })?
+        .to_string();
+
+    let uuid = profile
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(normalize_uuid)
+        .unwrap_or_default();
+
+    Ok(ElyYggdrasilSession {
+        access_token,
+        client_token: resp_client_token,
+        username,
+        uuid,
+    })
+}
+
+/// Проверяет валидность Yggdrasil `accessToken` (`POST /auth/validate`).
+pub async fn validate_yggdrasil(
+    client: &reqwest::Client,
+    endpoints: &ElyEndpoints,
+    access_token: &str,
+) -> bool {
+    let url = format!(
+        "{}/auth/validate",
+        endpoints.authserver_base_url.trim_end_matches('/')
+    );
+    match client
+        .post(&url)
+        .json(&serde_json::json!({ "accessToken": access_token.trim() }))
+        .send()
+        .await
+    {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+/// Обновляет Yggdrasil-сессию (`POST /auth/refresh`).
+pub async fn refresh_yggdrasil(
+    client: &reqwest::Client,
+    endpoints: &ElyEndpoints,
+    access_token: &str,
+    client_token: &str,
+) -> Result<ElyYggdrasilSession> {
+    let url = format!(
+        "{}/auth/refresh",
+        endpoints.authserver_base_url.trim_end_matches('/')
+    );
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "accessToken": access_token.trim(),
+            "clientToken": client_token.trim(),
+            "requestUser": true,
+        }))
+        .send()
+        .await
+        .map_err(|e| Error::Api {
+            message: format!("Ошибка подключения к authserver.ely.by: {e}"),
+            status_code: 502,
+        })?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(Error::Api {
+            message: "Сессия Ely.by истекла, войдите заново".to_string(),
+            status_code: if status == reqwest::StatusCode::FORBIDDEN {
+                401
+            } else {
+                status.as_u16()
+            },
+        });
+    }
+
+    let raw: Value = resp.json().await.map_err(|e| Error::Api {
+        message: format!("Некорректный ответ authserver.ely.by /auth/refresh: {e}"),
+        status_code: 502,
+    })?;
+    let new_token = raw
+        .get("accessToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Api {
+            message: "Ely.by /auth/refresh не вернул accessToken".to_string(),
+            status_code: 502,
+        })?
+        .to_string();
+    let new_client = raw
+        .get("clientToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| client_token.trim())
+        .to_string();
+    let profile = raw.get("selectedProfile").ok_or_else(|| Error::Api {
+        message: "Ely.by /auth/refresh не вернул selectedProfile".to_string(),
+        status_code: 502,
+    })?;
+    let username = profile
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let uuid = profile
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(normalize_uuid)
+        .unwrap_or_default();
+
+    Ok(ElyYggdrasilSession {
+        access_token: new_token,
+        client_token: new_client,
+        username,
+        uuid,
+    })
+}
+
+/// Инвалидирует Yggdrasil-токен при выходе из аккаунта (best-effort).
+pub async fn invalidate_yggdrasil(
+    client: &reqwest::Client,
+    endpoints: &ElyEndpoints,
+    access_token: &str,
+    client_token: &str,
+) {
+    let url = format!(
+        "{}/auth/invalidate",
+        endpoints.authserver_base_url.trim_end_matches('/')
+    );
+    let _ = client
+        .post(&url)
+        .json(&serde_json::json!({
+            "accessToken": access_token.trim(),
+            "clientToken": client_token.trim(),
+        }))
+        .send()
+        .await;
 }
 
 /// Запрашивает профиль пользователя (`username`, `uuid`) с `GET /api/account/v1/info`.
@@ -372,9 +719,22 @@ mod tests {
         assert_eq!(pairs.get("response_type").map(|s| s.as_ref()), Some("code"));
         assert_eq!(
             pairs.get("scope").map(|s| s.as_ref()),
-            Some("account_info minecraft_server_session")
+            Some("account_info offline_access minecraft_server_session")
         );
+        assert_eq!(pairs.get("prompt").map(|s| s.as_ref()), Some("select_account"));
         assert_eq!(pairs.get("state").map(|s| s.as_ref()), Some("st123"));
+    }
+
+    #[test]
+    fn normalize_uuid_formats_32_hex() {
+        assert_eq!(
+            normalize_uuid("550E8400e29b41d4a716446655440000"),
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
+        assert_eq!(
+            normalize_uuid("550e8400-e29b-41d4-a716-446655440000"),
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
     }
 
     #[tokio::test]
@@ -391,12 +751,34 @@ mod tests {
         let app = Router::new()
             .route(
                 "/api/oauth2/v1/token",
-                post(|| async {
-                    Json(json!({
-                        "access_token": "ely_tok_999",
-                        "token_type": "Bearer",
-                        "expires_in": 86400
-                    }))
+                post(|axum::extract::Form(params): axum::extract::Form<std::collections::HashMap<String, String>>| async move {
+                    // Verify optional client_secret works when omitted (Desktop app)
+                    if params.get("grant_type").map(String::as_str) == Some("refresh_token") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "ely_tok_refreshed",
+                                "refresh_token": "ely_ref_2",
+                                "token_type": "Bearer",
+                                "expires_in": 86400
+                            })),
+                        );
+                    }
+                    if params.contains_key("client_secret") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "error": "unexpected_secret" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "ely_tok_999",
+                            "refresh_token": "ely_ref_1",
+                            "token_type": "Bearer",
+                            "expires_in": 86400
+                        })),
+                    )
                 }),
             )
             .route(
@@ -439,20 +821,27 @@ mod tests {
             oauth_token_url: format!("{base}/api/oauth2/v1/token"),
             account_info_url: format!("{base}/api/account/v1/info"),
             skinsystem_base_url: base.clone(),
+            authserver_base_url: base.clone(),
         };
         let client = http_client();
 
+        // Desktop OAuth without secret succeeds
         let tok = exchange_code_for_token(
             &client,
             &ep,
             "cid",
-            "csec",
+            "",
             "http://127.0.0.1:18765/api/auth/ely/callback",
             "code123",
         )
         .await
         .unwrap();
         assert_eq!(tok.access_token, "ely_tok_999");
+
+        let refreshed = refresh_oauth_token(&client, &ep, "cid", "", &tok.refresh_token)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.access_token, "ely_tok_refreshed");
 
         let info = fetch_account_info(&client, &ep, &tok.access_token)
             .await
@@ -473,6 +862,118 @@ mod tests {
 
         let empty = fetch_textures_as_data_urls(&client, &ep, "EmptyUser").await;
         assert_eq!(empty, ElyTexturesPayload::default());
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn yggdrasil_login_2fa_validate_and_refresh_flow() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let app = Router::new()
+            .route(
+                "/auth/authenticate",
+                post(|Json(body): Json<Value>| async move {
+                    let user = body.get("username").and_then(|v| v.as_str()).unwrap_or("");
+                    let pass = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+                    if user != "pilot@ely.by" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({
+                                "error": "ForbiddenOperationException",
+                                "errorMessage": "Invalid credentials. Invalid email or password."
+                            })),
+                        );
+                    }
+                    if pass == "secret" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({
+                                "error": "ForbiddenOperationException",
+                                "errorMessage": "Account protected with two factor auth."
+                            })),
+                        );
+                    }
+                    if pass == "secret:123456" {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "accessToken": "ygg_tok_1",
+                                "clientToken": body.get("clientToken").and_then(|v| v.as_str()).unwrap_or("ct"),
+                                "selectedProfile": {
+                                    "id": "550e8400e29b41d4a716446655440000",
+                                    "name": "ElyPilot"
+                                }
+                            })),
+                        );
+                    }
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({
+                            "error": "ForbiddenOperationException",
+                            "errorMessage": "Invalid credentials. Invalid email or password."
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/auth/validate",
+                post(|Json(body): Json<Value>| async move {
+                    if body.get("accessToken").and_then(|v| v.as_str()) == Some("ygg_tok_1") {
+                        StatusCode::NO_CONTENT
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                }),
+            )
+            .route(
+                "/auth/refresh",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "accessToken": "ygg_tok_2",
+                        "clientToken": body.get("clientToken").and_then(|v| v.as_str()).unwrap_or("ct"),
+                        "selectedProfile": {
+                            "id": "550e8400e29b41d4a716446655440000",
+                            "name": "ElyPilot"
+                        }
+                    }))
+                }),
+            );
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ep = ElyEndpoints {
+            authserver_base_url: base,
+            ..Default::default()
+        };
+        let client = http_client();
+
+        // 1. Wrong user -> Api 401
+        let bad = authenticate_yggdrasil(&client, &ep, "wrong@ely.by", "secret", None, "ct1").await;
+        assert!(matches!(bad, Err(ElyDirectLoginError::Api(_))));
+
+        // 2. Valid user+pass with 2FA -> TotpRequired
+        let twofa = authenticate_yggdrasil(&client, &ep, "pilot@ely.by", "secret", None, "ct1").await;
+        assert!(matches!(twofa, Err(ElyDirectLoginError::TotpRequired(_))));
+
+        // 3. Valid user+pass+2FA -> Ok with normalized UUID
+        let ok = authenticate_yggdrasil(&client, &ep, "pilot@ely.by", "secret", Some("123456"), "ct1")
+            .await
+            .unwrap();
+        assert_eq!(ok.username, "ElyPilot");
+        assert_eq!(ok.uuid, "550e8400-e29b-41d4-a716-446655440000");
+        assert_eq!(ok.access_token, "ygg_tok_1");
+
+        assert!(validate_yggdrasil(&client, &ep, &ok.access_token).await);
+        assert!(!validate_yggdrasil(&client, &ep, "expired").await);
+
+        let ref_sess = refresh_yggdrasil(&client, &ep, "expired", "ct1").await.unwrap();
+        assert_eq!(ref_sess.access_token, "ygg_tok_2");
+        assert_eq!(ref_sess.username, "ElyPilot");
 
         srv.abort();
     }

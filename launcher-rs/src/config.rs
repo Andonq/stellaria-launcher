@@ -179,6 +179,10 @@ impl LauncherConfig {
     }
 
     pub fn effective_ely_redirect_uri(&self) -> String {
+        self.effective_ely_redirect_uri_for_port(18765)
+    }
+
+    pub fn effective_ely_redirect_uri_for_port(&self, port: u16) -> String {
         ensure_dotenv_loaded();
         std::env::var("ELY_REDIRECT_URI")
             .ok()
@@ -186,21 +190,17 @@ impl LauncherConfig {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| {
                 let u = self.ely_redirect_uri.trim();
-                if u.is_empty() {
-                    DEFAULT_ELY_REDIRECT_URI.to_string()
-                } else {
+                if !u.is_empty() && u != DEFAULT_ELY_REDIRECT_URI {
                     u.to_string()
+                } else {
+                    format!("http://127.0.0.1:{port}/api/auth/ely/callback")
                 }
             })
     }
 
     pub fn is_ely_configured(&self) -> bool {
         let cid = self.effective_ely_client_id();
-        let csec = self.effective_ely_client_secret();
-        !cid.is_empty()
-            && cid != DEFAULT_ELY_CLIENT_ID
-            && !csec.is_empty()
-            && csec != DEFAULT_ELY_CLIENT_SECRET
+        !cid.is_empty() && cid != DEFAULT_ELY_CLIENT_ID
     }
 }
 

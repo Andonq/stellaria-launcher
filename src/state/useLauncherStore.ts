@@ -2,8 +2,12 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import type {
   ActiveView,
+  AuthMode,
+  AuthProviderTab,
   AuthSession,
   CharacterPose,
+  ElyBrowserTarget,
+  ElyDirectLoginResponse,
   ElyOAuthStartResponse,
   ElyTextures,
   GuestRoomState,
@@ -37,6 +41,8 @@ interface LauncherStoreState {
   elyCapeUrl: string | null;
   elySlim: boolean;
   authModalOpen: boolean;
+  authProviderTab: AuthProviderTab;
+  authInitialMode: AuthMode;
 
   activeView: ActiveView;
   activeTileId: string;
@@ -71,6 +77,7 @@ interface LauncherStoreState {
   openNewsModal: (item: NewsItem) => void;
   closeNewsModal: () => void;
   setAuthModalOpen: (open: boolean) => void;
+  openAuthModal: (provider?: AuthProviderTab, mode?: AuthMode) => void;
 
   setModpacksMode: (mode: ModpacksMode) => void;
 
@@ -82,6 +89,8 @@ interface LauncherStoreState {
   logout: () => Promise<void>;
   setAuthSuccess: () => Promise<void>;
   startElyLogin: () => Promise<void>;
+  loginElyDirect: (login: string, password: string, totpCode?: string) => Promise<void>;
+  openElyBrowser: (target: ElyBrowserTarget) => Promise<void>;
   loadElyTextures: (username: string) => Promise<void>;
   refreshElySkin: () => Promise<void>;
 
@@ -159,6 +168,8 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   elyCapeUrl: null,
   elySlim: false,
   authModalOpen: false,
+  authProviderTab: "ely",
+  authInitialMode: "login",
 
   activeView: "lobby",
   activeTileId: "tile-modpacks",
@@ -226,6 +237,14 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   setAuthModalOpen: (open) => {
     set({ authModalOpen: open });
+  },
+
+  openAuthModal: (provider = "ely", mode = "login") => {
+    set({
+      authModalOpen: true,
+      authProviderTab: provider,
+      authInitialMode: mode,
+    });
   },
 
   setModpacksMode: (mode) => {
@@ -351,6 +370,10 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   },
 
   startElyLogin: async () => {
+    if (!get().snapshot?.ely_configured) {
+      get().openAuthModal("ely", "login");
+      return;
+    }
     set({ elyLoginBusy: true });
     try {
       const res = await api<ElyOAuthStartResponse>("/api/auth/ely/start", {
@@ -362,12 +385,67 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       }
     } catch (err) {
       set({ elyLoginBusy: false });
-      const msg = err instanceof Error ? err.message : String(err);
-      get().showToast(msg);
-      if (msg.includes("ELY_CLIENT") || msg.includes("Настройте")) {
-        set({ authModalOpen: false });
-        get().setActiveView("settings", "tile-settings");
+      get().openAuthModal("ely", "login");
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  loginElyDirect: async (login, password, totpCode = "") => {
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<ElyDirectLoginResponse>("/api/auth/ely/login", {
+        method: "POST",
+        json: {
+          login: login.trim(),
+          password,
+          totp_code: totpCode.trim(),
+        },
+      });
+      const prevSnap = get().snapshot;
+      set({
+        snapshot: prevSnap
+          ? {
+              ...prevSnap,
+              auth: {
+                provider: "ely",
+                access_token: prevSnap.auth?.access_token || "ely",
+                client_token: prevSnap.auth?.client_token || "",
+                user: res.user,
+              },
+            }
+          : null,
+        authenticated: true,
+        elyAuthenticated: true,
+        elySkinUrl: res.textures?.skinUrl ?? null,
+        elyCapeUrl: res.textures?.capeUrl ?? null,
+        elySlim: !!res.textures?.slim,
+        authModalOpen: false,
+        elyLoginBusy: false,
+        serverStatusText: "Аккаунт Ely.by",
+      });
+      get().showToast(`Вы вошли как ${res.user.username} (Ely.by)`);
+      void Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      throw err;
+    }
+  },
+
+  openElyBrowser: async (target) => {
+    try {
+      await api("/api/ely/open-browser", {
+        method: "POST",
+        json: { target, open_browser: true },
+      });
+      if (target === "register") {
+        get().showToast("Страница регистрации Ely.by открыта в браузере");
+      } else if (target === "skins") {
+        get().showToast("Каталог скинов Ely.by открыт в браузере");
+      } else if (target === "forgot") {
+        get().showToast("Восстановление пароля Ely.by открыто в браузере");
       }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
     }
   },
 
@@ -454,6 +532,11 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   },
 
   playPack: async (packId, quickJoinAddress = "") => {
+    if (!get().authenticated) {
+      get().openAuthModal("ely", "login");
+      get().showToast("Войдите в аккаунт Ely.by или Stellaria для запуска игры");
+      return;
+    }
     get().selectPack(packId);
     get().closeAllViews();
     try {

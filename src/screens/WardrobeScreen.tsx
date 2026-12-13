@@ -14,10 +14,10 @@ export function WardrobeScreen(): React.ReactElement {
   const pose = useLauncherStore((s) => s.pose);
 
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
-  const setActiveView = useLauncherStore((s) => s.setActiveView);
+  const openAuthModal = useLauncherStore((s) => s.openAuthModal);
+  const openElyBrowser = useLauncherStore((s) => s.openElyBrowser);
   const setPose = useLauncherStore((s) => s.setPose);
   const toggleWardrobeBack = useLauncherStore((s) => s.toggleWardrobeBack);
-  const startElyLogin = useLauncherStore((s) => s.startElyLogin);
   const refreshElySkin = useLauncherStore((s) => s.refreshElySkin);
   const logout = useLauncherStore((s) => s.logout);
 
@@ -73,10 +73,10 @@ export function WardrobeScreen(): React.ReactElement {
               className="mc-btn mc-btn-emerald btn-sm"
               type="button"
               disabled={elyLoginBusy}
-              onClick={() => void startElyLogin()}
+              onClick={() => openAuthModal("ely", "login")}
             >
               <PxIcon name="sparkles" size={14} />
-              {elyLoginBusy ? "Ожидание..." : "Войти через Ely.by"}
+              {elyLoginBusy ? "Ожидание..." : "Войти в Ely.by"}
             </button>
           )}
         </div>
@@ -191,42 +191,36 @@ export function WardrobeScreen(): React.ReactElement {
                   <div>
                     <strong>Стандартный персонаж Steve</strong>
                     <div className="meta-text">
-                      Войдите через Ely.by (OAuth 2.0), чтобы автоматически загрузить свой
-                      3D-скин, плащ и модель рук (Slim/Classic).
+                      Войдите в аккаунт Ely.by (или зарегистрируйтесь в браузере), чтобы
+                      автоматически загрузить свой 3D-скин, плащ и модель рук (Slim/Classic).
                     </div>
                   </div>
                 </div>
               </div>
 
-              {!snapshot?.ely_configured ? (
-                <div className="error-box">
-                  <div>
-                    <strong>Требуется настройка Ely.by OAuth 2.0:</strong> впишите ваши{" "}
-                    <code>ELY_CLIENT_ID</code> и <code>ELY_CLIENT_SECRET</code> в{" "}
-                    <code>.env</code> или в настройках лаунчера.
-                  </div>
-                  <div style={{ marginTop: "8px" }}>
-                    <button
-                      type="button"
-                      className="mc-btn mc-btn-dark btn-xs"
-                      onClick={() => setActiveView("settings")}
-                    >
-                      Открыть настройки Ely.by
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              <button
-                id="wardrobe-ely-login-btn"
-                type="button"
-                className="mc-btn mc-btn-emerald btn-full"
-                disabled={elyLoginBusy}
-                onClick={() => void startElyLogin()}
-              >
-                <PxIcon name="sparkles" size={16} />
-                {elyLoginBusy ? "Ожидание авторизации Ely.by..." : "Войти через Ely.by"}
-              </button>
+              <div className="grid-2">
+                <button
+                  id="wardrobe-ely-login-btn"
+                  type="button"
+                  className="mc-btn mc-btn-emerald btn-full"
+                  disabled={elyLoginBusy}
+                  onClick={() => openAuthModal("ely", "login")}
+                >
+                  <PxIcon name="sparkles" size={16} />
+                  {elyLoginBusy ? "Ожидание Ely.by..." : "▶ Войти в Ely.by"}
+                </button>
+                <button
+                  id="wardrobe-ely-register-btn"
+                  type="button"
+                  className="mc-btn mc-btn-dark btn-full"
+                  onClick={() => {
+                    void openElyBrowser("register");
+                    openAuthModal("ely", "login");
+                  }}
+                >
+                  🌐 Регистрация на Ely.by ↗
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -283,15 +277,14 @@ export function WardrobeScreen(): React.ReactElement {
                   <PxIcon name="download" size={14} />
                   Обновить скин с Ely.by
                 </button>
-                <a
-                  href="https://ely.by/skins"
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  id="wardrobe-open-ely-skins-btn"
+                  type="button"
                   className="mc-btn mc-btn-dark btn-sm"
-                  style={{ textDecoration: "none", justifyContent: "center" }}
+                  onClick={() => void openElyBrowser("skins")}
                 >
-                  Сменить скин на Ely.by
-                </a>
+                  Сменить скин на Ely.by ↗
+                </button>
               </div>
 
               <button

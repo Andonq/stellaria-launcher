@@ -31,8 +31,7 @@ export function LobbyScreen(): React.ReactElement {
 
   const setActiveView = useLauncherStore((s) => s.setActiveView);
   const setModpacksMode = useLauncherStore((s) => s.setModpacksMode);
-  const setAuthModalOpen = useLauncherStore((s) => s.setAuthModalOpen);
-  const startElyLogin = useLauncherStore((s) => s.startElyLogin);
+  const openAuthModal = useLauncherStore((s) => s.openAuthModal);
   const refreshElySkin = useLauncherStore((s) => s.refreshElySkin);
   const markSkinSeen = useLauncherStore((s) => s.markSkinSeen);
   const loadModpacks = useLauncherStore((s) => s.loadModpacks);
@@ -350,11 +349,11 @@ export function LobbyScreen(): React.ReactElement {
                 }}
                 type="button"
                 disabled={elyLoginBusy}
-                onClick={() => void startElyLogin()}
+                onClick={() => openAuthModal("ely", "login")}
               >
                 <span className="lb-play-shine" />
                 <span className="lb-play-label">
-                  {elyLoginBusy ? "Ожидание..." : "Войти через Ely.by"}
+                  {elyLoginBusy ? "Ожидание..." : "Войти / Ely.by"}
                 </span>
               </button>
             ) : null}
@@ -408,10 +407,21 @@ export function LobbyScreen(): React.ReactElement {
                       type="button"
                       onClick={() => {
                         setAccountMenuOpen(false);
-                        void startElyLogin();
+                        openAuthModal("ely", "login");
                       }}
                     >
-                      <PxIcon name="sparkles" size={14} /> Войти через Ely.by
+                      <PxIcon name="sparkles" size={14} /> Войти в Ely.by
+                    </button>
+                    <button
+                      id="menu-ely-register-btn"
+                      className="account-menu-item"
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        openAuthModal("ely", "register");
+                      }}
+                    >
+                      <PxIcon name="rocket" size={14} /> Регистрация в Ely.by
                     </button>
                     <button
                       id="menu-local-auth-btn"
@@ -419,10 +429,10 @@ export function LobbyScreen(): React.ReactElement {
                       type="button"
                       onClick={() => {
                         setAccountMenuOpen(false);
-                        setAuthModalOpen(true);
+                        openAuthModal("stellaria", "login");
                       }}
                     >
-                      <PxIcon name="users" size={14} /> Локальный вход Stellaria
+                      <PxIcon name="users" size={14} /> Аккаунт Stellaria
                     </button>
                   </>
                 ) : (
@@ -459,7 +469,7 @@ export function LobbyScreen(): React.ReactElement {
                   type="button"
                   onClick={() => void openSettings()}
                 >
-                  <PxIcon name="gear" size={14} /> Настройки и Ely.by OAuth
+                  <PxIcon name="gear" size={14} /> Память RAM и Java
                 </button>
                 {authenticated ? (
                   <button

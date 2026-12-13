@@ -9,7 +9,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -148,6 +148,7 @@ pub struct LauncherRuntime {
     progress_pct: AtomicU64,
     last_ui_seen_ms: AtomicU64,
     oauth_state: Mutex<Option<String>>,
+    listen_port: AtomicU16,
 }
 
 fn empty_auth() -> AuthData {
@@ -180,7 +181,16 @@ impl LauncherRuntime {
             progress_pct: AtomicU64::new(0),
             last_ui_seen_ms: AtomicU64::new(now_ms()),
             oauth_state: Mutex::new(None),
+            listen_port: AtomicU16::new(18765),
         }
+    }
+
+    pub fn set_listen_port(&self, port: u16) {
+        self.listen_port.store(port, Ordering::SeqCst);
+    }
+
+    pub fn listen_port(&self) -> u16 {
+        self.listen_port.load(Ordering::SeqCst)
     }
 
     /// Клон актуального конфига (чтобы не держать лок через `.await`).
@@ -326,7 +336,7 @@ impl LauncherRuntime {
             "ely_configured": cfg.is_ely_configured(),
             "ely_client_id": cfg.effective_ely_client_id(),
             "ely_has_secret": ely_has_secret,
-            "ely_redirect_uri": cfg.effective_ely_redirect_uri(),
+            "ely_redirect_uri": cfg.effective_ely_redirect_uri_for_port(self.listen_port()),
             "data_dir": config::get_data_dir().display().to_string(),
             "auth": serde_json::to_value(&cfg.auth).unwrap_or(Value::Null),
             "busy": self.is_busy(),
@@ -470,16 +480,23 @@ async fn start_host_tunnel(
         .get("room")
         .cloned()
         .unwrap_or(Value::Object(Default::default()));
-    let room_id = created
+    // Rust-бэкенд возвращает `{"room": {...}}` (без host_secret): room_id
+    // берём из вложенного объекта, а хост авторизуем токеном пользователя.
+    let room_id = host_room
         .get("room_id")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let host_secret = created
-        .get("host_secret")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    if room_id.is_empty() {
+        return Err(HttpError::new(
+            StatusCode::BAD_GATEWAY,
+            "Сервер не вернул room_id созданной комнаты",
+        ));
+    }
+    let host_token = rt.cfg_snapshot().auth.access_token;
+    if host_token.is_empty() {
+        return Err(HttpError::new(StatusCode::UNAUTHORIZED, "Не авторизован"));
+    }
 
     let rt2 = rt.clone();
     let on_disconnect = move |_reason: String| {
@@ -489,7 +506,7 @@ async fn start_host_tunnel(
     };
 
     let mut tunnel =
-        LanHostTunnel::new(&server_url, &room_id, &host_secret, port).with_on_disconnect(on_disconnect);
+        LanHostTunnel::new(&server_url, &room_id, &host_token, port).with_on_disconnect(on_disconnect);
     tunnel.start().await.map_err(HttpError::from)?;
 
     if let Value::Object(map) = &mut host_room {
@@ -665,6 +682,12 @@ async fn auth_register(
 
 async fn auth_logout(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
     rt.shutdown_tunnels().await;
+    let prev = rt.cfg_snapshot().auth;
+    if prev.provider == "ely" && !prev.access_token.is_empty() && !prev.client_token.is_empty() {
+        let ep = ely::ElyEndpoints::from_env();
+        let client = ely::http_client();
+        ely::invalidate_yggdrasil(&client, &ep, &prev.access_token, &prev.client_token).await;
+    }
     {
         let mut cfg = rt.cfg.write().unwrap();
         cfg.auth = empty_auth();
@@ -692,6 +715,46 @@ async fn auth_me(
     if snap.auth.provider == "ely" {
         let ep = ely::ElyEndpoints::from_env();
         let client = ely::http_client();
+
+        // Прямая Yggdrasil-сессия (authserver.ely.by) имеет непустой client_token.
+        if !snap.auth.client_token.is_empty() {
+            if ely::validate_yggdrasil(&client, &ep, &bearer).await {
+                let mut user = snap.auth.user.clone();
+                if let Value::Object(ref mut m) = user {
+                    m.entry("provider").or_insert_with(|| json!("ely"));
+                }
+                return Ok(Json(json!({ "provider": "ely", "user": user })));
+            }
+            match ely::refresh_yggdrasil(&client, &ep, &bearer, &snap.auth.client_token).await {
+                Ok(sess) => {
+                    let user = json!({
+                        "id": sess.uuid,
+                        "username": sess.username,
+                        "uuid": sess.uuid,
+                        "provider": "ely",
+                    });
+                    rt.persist_auth_provider(
+                        "ely",
+                        &sess.access_token,
+                        "",
+                        &sess.client_token,
+                        user.clone(),
+                    );
+                    return Ok(Json(json!({ "provider": "ely", "user": user })));
+                }
+                Err(e) => {
+                    {
+                        let mut cfg = rt.cfg.write().unwrap();
+                        cfg.auth = empty_auth();
+                    }
+                    let cfg = rt.cfg_snapshot();
+                    config::save_config(&cfg);
+                    return Err(HttpError::from(e));
+                }
+            }
+        }
+
+        // Иначе OAuth 2.0 сессия (account.ely.by).
         match ely::fetch_account_info(&client, &ep, &bearer).await {
             Ok(info) => {
                 let user = json!({
@@ -706,10 +769,45 @@ async fn auth_me(
                 }
                 let cfg = rt.cfg_snapshot();
                 config::save_config(&cfg);
-                return Ok(Json(json!({ "user": user })));
+                return Ok(Json(json!({ "provider": "ely", "user": user })));
             }
             Err(e) => {
                 if let errors::Error::Api { status_code: 401, .. } = e {
+                    if !snap.auth.refresh_token.is_empty() && snap.is_ely_configured() {
+                        if let Ok(tok) = ely::refresh_oauth_token(
+                            &client,
+                            &ep,
+                            &snap.effective_ely_client_id(),
+                            &snap.effective_ely_client_secret(),
+                            &snap.auth.refresh_token,
+                        )
+                        .await
+                        {
+                            if let Ok(info) =
+                                ely::fetch_account_info(&client, &ep, &tok.access_token).await
+                            {
+                                let user = json!({
+                                    "id": info.id,
+                                    "username": info.username,
+                                    "uuid": info.uuid,
+                                    "provider": "ely",
+                                });
+                                let rt_tok = if tok.refresh_token.is_empty() {
+                                    snap.auth.refresh_token.clone()
+                                } else {
+                                    tok.refresh_token
+                                };
+                                rt.persist_auth_provider(
+                                    "ely",
+                                    &tok.access_token,
+                                    &rt_tok,
+                                    "",
+                                    user.clone(),
+                                );
+                                return Ok(Json(json!({ "provider": "ely", "user": user })));
+                            }
+                        }
+                    }
                     {
                         let mut cfg = rt.cfg.write().unwrap();
                         cfg.auth = empty_auth();
@@ -770,7 +868,7 @@ async fn ely_oauth_start(
     }
     let ep = ely::ElyEndpoints::from_env();
     let client_id = cfg.effective_ely_client_id();
-    let redirect_uri = cfg.effective_ely_redirect_uri();
+    let redirect_uri = cfg.effective_ely_redirect_uri_for_port(rt.listen_port());
     let state = format!(
         "{:016x}{:016x}",
         now_ms(),
@@ -808,6 +906,11 @@ struct ElyCallbackQuery {
 
 fn callback_html(title: &str, subtitle: &str, ok: bool) -> Html<String> {
     let color = if ok { "#3be2f5" } else { "#fb7185" };
+    let auto_close = if ok {
+        "<script>setTimeout(function(){ try { window.close(); } catch(e) {} }, 1200);</script>"
+    } else {
+        ""
+    };
     Html(format!(
         r#"<!doctype html>
 <html lang="ru">
@@ -818,14 +921,17 @@ fn callback_html(title: &str, subtitle: &str, ok: bool) -> Html<String> {
   body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#070811; color:#e2e8f0; font-family:system-ui,Segoe UI,sans-serif; }}
   .box {{ padding:28px 34px; border:2px solid {color}; border-radius:10px; background:#0f1326; text-align:center; max-width:440px; }}
   h1 {{ margin:0 0 10px; font-size:20px; color:{color}; }}
-  p {{ margin:0; font-size:14px; line-height:1.5; color:#94a3b8; }}
+  p {{ margin:0 0 18px; font-size:14px; line-height:1.5; color:#94a3b8; }}
+  button {{ padding:8px 16px; border-radius:8px; border:1px solid {color}; background:rgba(59,226,245,0.12); color:#e2e8f0; cursor:pointer; font-weight:600; }}
 </style>
 </head>
 <body>
   <div class="box">
     <h1>{title}</h1>
     <p>{subtitle}</p>
+    <button type="button" onclick="window.close()">Закрыть вкладку</button>
   </div>
+  {auto_close}
 </body>
 </html>"#
     ))
@@ -869,7 +975,7 @@ async fn ely_oauth_callback(
         &ep,
         &cfg.effective_ely_client_id(),
         &cfg.effective_ely_client_secret(),
-        &cfg.effective_ely_redirect_uri(),
+        &cfg.effective_ely_redirect_uri_for_port(rt.listen_port()),
         &code,
     )
     .await
@@ -926,6 +1032,125 @@ async fn get_ely_textures(Path(username): Path<String>) -> Json<Value> {
     Json(serde_json::to_value(payload).unwrap_or_else(|_| {
         json!({ "skinUrl": null, "capeUrl": null, "slim": false })
     }))
+}
+
+#[derive(Deserialize)]
+struct ElyDirectLoginBody {
+    login: String,
+    password: String,
+    #[serde(default)]
+    totp_code: Option<String>,
+}
+
+async fn ely_direct_login(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<ElyDirectLoginBody>,
+) -> Response {
+    if body.login.trim().is_empty() || body.password.is_empty() {
+        return HttpError::new(
+            StatusCode::BAD_REQUEST,
+            "Введите логин (или E-mail) и пароль Ely.by",
+        )
+        .into_response();
+    }
+
+    let snap = rt.cfg_snapshot();
+    let client_token = if !snap.auth.client_token.trim().is_empty() {
+        snap.auth.client_token.clone()
+    } else {
+        format!(
+            "{:016x}{:016x}",
+            now_ms(),
+            now_ms().wrapping_mul(6364136223846793005) ^ 0x9e3779b97f4a7c15
+        )
+    };
+
+    let ep = ely::ElyEndpoints::from_env();
+    let client = ely::http_client();
+    let sess = match ely::authenticate_yggdrasil(
+        &client,
+        &ep,
+        &body.login,
+        &body.password,
+        body.totp_code.as_deref(),
+        &client_token,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(ely::ElyDirectLoginError::TotpRequired(msg)) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "detail": msg, "totp_required": true })),
+            )
+                .into_response();
+        }
+        Err(ely::ElyDirectLoginError::Api(e)) => {
+            return HttpError::from(e).into_response();
+        }
+    };
+
+    let user = json!({
+        "id": sess.uuid,
+        "username": sess.username,
+        "uuid": sess.uuid,
+        "provider": "ely",
+    });
+    rt.persist_auth_provider(
+        "ely",
+        &sess.access_token,
+        "",
+        &sess.client_token,
+        user.clone(),
+    );
+
+    let textures = ely::fetch_textures_as_data_urls(&client, &ep, &sess.username).await;
+    rt.emit(
+        "ely_textures",
+        json!({
+            "username": sess.username,
+            "textures": textures,
+        }),
+    );
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "provider": "ely",
+            "user": user,
+            "textures": textures,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct ElyOpenBrowserBody {
+    target: String,
+    #[serde(default = "default_true_flag")]
+    open_browser: bool,
+}
+
+async fn ely_open_browser(Json(body): Json<ElyOpenBrowserBody>) -> ApiResult {
+    let url = match body.target.trim() {
+        "register" => "https://account.ely.by/register",
+        "forgot" => "https://account.ely.by/forgot-password",
+        "skins" => "https://ely.by/skins",
+        "profile" => "https://account.ely.by/profile",
+        _ => {
+            return Err(HttpError::new(
+                StatusCode::BAD_REQUEST,
+                "Неизвестная страница Ely.by",
+            ))
+        }
+    };
+    if body.open_browser {
+        if let Err(e) = open::that(url) {
+            tracing::warn!("Не удалось открыть {url} в системном браузере: {e}");
+        }
+    }
+    Ok(Json(json!({ "ok": true, "url": url })))
 }
 
 // ---------------------------------------------------------------------------
@@ -1209,7 +1434,7 @@ async fn play_modpack(
     let rt_lan = rt.clone();
     let rt_exit = rt.clone();
     let yggdrasil_url = if cfg.auth.provider == "ely" {
-        "https://authserver.ely.by".to_string()
+        "ely.by".to_string()
     } else {
         format!("{}/api/yggdrasil", cfg.server_url.trim_end_matches('/'))
     };
@@ -1636,7 +1861,9 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/auth/logout", post(auth_logout))
         .route("/auth/me", get(auth_me))
         .route("/auth/ely/start", post(ely_oauth_start))
+        .route("/auth/ely/login", post(ely_direct_login))
         .route("/auth/ely/callback", get(ely_oauth_callback))
+        .route("/ely/open-browser", post(ely_open_browser))
         .route("/ely/textures/{username}", get(get_ely_textures))
         // Скины/плащи (загрузка PNG для Stellaria-сервера).
         .route("/skins/upload", post(upload_skin))
@@ -1677,6 +1904,7 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
 /// `uvicorn.run(app, host="127.0.0.1", port=port)`); блокирующий вызов.
 pub fn run_server(port: u16) -> std::io::Result<()> {
     let rt = Arc::new(LauncherRuntime::new());
+    rt.set_listen_port(port);
     let app = build_app(rt.clone());
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     println!("Stellaria Launcher Core: http://127.0.0.1:{port}");

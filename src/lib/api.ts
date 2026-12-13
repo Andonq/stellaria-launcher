@@ -1,3 +1,15 @@
+export class ApiError extends Error {
+  status: number;
+  data: unknown;
+
+  constructor(message: string, status: number, data: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.data = data;
+  }
+}
+
 export interface ApiRequestOptions extends Omit<RequestInit, "body"> {
   json?: unknown;
   body?: BodyInit | null;
@@ -38,7 +50,7 @@ export async function api<T = Record<string, unknown>>(
       typeof data === "object" && data !== null && "detail" in data
         ? String((data as { detail: unknown }).detail)
         : `HTTP ${res.status}`;
-    throw new Error(detail);
+    throw new ApiError(detail, res.status, data);
   }
 
   return data as T;

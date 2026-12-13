@@ -1,0 +1,8 @@
+﻿cargo :     Checking stellaria-backend v0.1.0 (D:\Stellaria Launcher\backend-rs)
+строка:1 знак:140
++ ... iteTime = Get-Date }; cargo check --message-format=short *>&1 | Out-F ...
++                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking st...her\backend-rs):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.82s

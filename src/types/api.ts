@@ -133,6 +133,16 @@ export interface NewsItem {
   created_at?: string;
 }
 
+export type AuthProviderTab = "ely" | "stellaria";
+export type ElyBrowserTarget = "register" | "forgot" | "skins" | "profile";
+
+export interface ElyDirectLoginResponse {
+  ok: boolean;
+  provider: string;
+  user: UserProfile;
+  textures: ElyTextures;
+}
+
 export interface SystemInfo {
   total_ram_mb: number;
   server_online: boolean;

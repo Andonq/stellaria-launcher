@@ -1,0 +1,23 @@
+﻿cargo :     Checking digest v0.10.7
+строка:1 знак:39
++ ...  Launcher'; cargo check -p stellaria-launcher --message-format=short  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking digest v0.10.7:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.2
+   Compiling getrandom v0.4.4
+    Checking tower-http v0.6.11
+    Checking image v0.25.10
+    Checking sha1 v0.10.7
+    Checking tungstenite v0.29.0
+    Checking tungstenite v0.24.0
+    Checking digest v0.11.3
+    Checking sha1 v0.11.0
+    Checking sha2 v0.11.3
+    Checking tempfile v3.27.0
+    Checking tokio-tungstenite v0.29.0
+    Checking tokio-tungstenite v0.24.0
+    Checking axum v0.8.9
+    Checking reqwest v0.12.28
