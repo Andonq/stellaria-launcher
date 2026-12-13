@@ -101,13 +101,18 @@ def main() -> None:
     icon_ico = make_ico()
     p_icon = ROOT / "launcher-rs" / "assets" / "icon.png"
     p_ico = ROOT / "launcher-rs" / "assets" / "icon.ico"
-    p_fav = ROOT / "launcher" / "ui" / "assets" / "favicon.png"
+    p_pub_fav = ROOT / "public" / "assets" / "favicon.png"
+    p_ui_fav = ROOT / "launcher" / "ui" / "assets" / "favicon.png"
     p_icon.write_bytes(icon64)
     p_ico.write_bytes(icon_ico)
-    p_fav.write_bytes(fav32)
+    p_pub_fav.parent.mkdir(parents=True, exist_ok=True)
+    p_pub_fav.write_bytes(fav32)
     print(f"wrote {p_icon} ({len(icon64)} bytes)")
     print(f"wrote {p_ico} ({len(icon_ico)} bytes)")
-    print(f"wrote {p_fav} ({len(fav32)} bytes)")
+    print(f"wrote {p_pub_fav} ({len(fav32)} bytes)")
+    if p_ui_fav.parent.exists():
+        p_ui_fav.write_bytes(fav32)
+        print(f"wrote {p_ui_fav} ({len(fav32)} bytes)")
 
 
 if __name__ == "__main__":

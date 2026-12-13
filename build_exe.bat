@@ -1,6 +1,16 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+where npm >nul 2>&1
+if %errorlevel%==0 (
+    echo Сборка TypeScript + React UI...
+    call npm run build
+    if errorlevel 1 (
+        echo Ошибка сборки фронтенда!
+        pause
+        exit /b 1
+    )
+)
 echo Генерация иконки Stellaria...
 if exist ".venv\Scripts\python.exe" (
     .\.venv\Scripts\python.exe launcher-rs\tools\make_icon.py

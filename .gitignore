@@ -14,10 +14,11 @@ launcher-rs/launcher_run_err.txt
 launcher-rs/launcher_run_out.txt
 launcher-rs/seam_check.txt
 
-# Packaged distributions
+# Packaged distributions & Node dependencies
 dist/
 build/
 *.spec
+node_modules/
 
 # Server runtime data, databases, keys & secrets (NEVER commit)
 server/data/
