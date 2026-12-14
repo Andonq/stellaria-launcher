@@ -7,6 +7,15 @@ description = "Stellaria Auto-Updating Bootstrapper / Loader"
 [build-dependencies]
 winres = "0.1"
 
+[features]
+default = ["embed-resources"]
+# Встраивать иконку/VERSIONINFO в StellariaLoader.exe через winres.
+# При использовании как зависимость stellaria-launcher отключается
+# (default-features = false): иначе в линковку лаунчера попадают две
+# копии resource.lib (своя + прокинутая от лоадера) и link.exe/cvtres
+# падает с LNK1123/CVT1100.
+embed-resources = []
+
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "blocking"] }
 serde = { version = "1", features = ["derive"] }

@@ -28,7 +28,9 @@ bytes = "1"
 regex = "1"
 open = "5"
 # Автообновление внутри лаунчера (переиспользуем логику StellariaLoader).
-stellaria-loader = { path = "../loader-rs" }
+# default-features = false — без winres-ресурсов лоадера: их link-директивы
+# дублировали бы resource.lib лаунчера и роняли линковку (LNK1123/CVT1100).
+stellaria-loader = { path = "../loader-rs", default-features = false }
 dirs = "6"
 parking_lot = "0.12"
 hex = "0.4"
