@@ -88,6 +88,7 @@ interface LauncherStoreState {
   bootstrapApp: () => Promise<void>;
   logout: () => Promise<void>;
   setAuthSuccess: () => Promise<void>;
+  completeStellariaRegistration: (username: string, password: string) => Promise<void>;
   startElyLogin: () => Promise<void>;
   loginElyDirect: (login: string, password: string, totpCode?: string) => Promise<void>;
   openElyBrowser: (target: ElyBrowserTarget) => Promise<void>;
@@ -451,6 +452,47 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   setAuthSuccess: async () => {
     set({ authModalOpen: false, elyLoginBusy: false });
     await get().bootstrapApp();
+  },
+
+  completeStellariaRegistration: async (username: string, password: string) => {
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<{ access_token: string; user: UserProfile }>(
+        "/api/auth/register",
+        {
+          method: "POST",
+          json: {
+            username: username.trim(),
+            password,
+            server_url: (get().snapshot?.server_url || "").trim(),
+            invite_code: "STELLARIA-START",
+          },
+        }
+      );
+      const prevSnap = get().snapshot;
+      if (prevSnap) {
+        set({
+          snapshot: {
+            ...prevSnap,
+            auth: {
+              provider: "stellaria",
+              access_token: res.access_token,
+              user: res.user,
+            },
+          },
+          authenticated: true,
+          elyAuthenticated: false,
+          authModalOpen: false,
+          elyLoginBusy: false,
+          serverStatusText: "Аккаунт Stellaria",
+        });
+      }
+      await get().bootstrapApp();
+      get().showToast(`Добро пожаловать, ${res.user.username}! Аккаунт Stellaria создан`);
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      throw err;
+    }
   },
 
   startElyLogin: async () => {

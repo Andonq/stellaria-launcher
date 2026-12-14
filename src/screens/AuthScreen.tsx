@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ApiError, api } from "../lib/api";
 import { PxIcon } from "../components/PxIcon";
 import { useLauncherStore } from "../state/useLauncherStore";
@@ -54,6 +54,19 @@ export function AuthScreen(): React.ReactElement {
   const showOverlay = authModalOpen;
   const isReg = mode === "register";
 
+  // Звёздный дождь для фона окна входа/регистрации.
+  const stars = useMemo(
+    () =>
+      Array.from({ length: 70 }, () => ({
+        left: Math.random() * 100,
+        delay: Math.random() * 2.4,
+        dur: 1.6 + Math.random() * 2.2,
+        height: 60 + Math.random() * 110,
+        bright: 0.35 + Math.random() * 0.65,
+      })),
+    []
+  );
+
   const handleElySubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -104,8 +117,22 @@ export function AuthScreen(): React.ReactElement {
 
   return (
     <div id="auth-overlay" className={showOverlay ? "auth-overlay" : "auth-overlay hidden"}>
+      <div className="auth-starfall" aria-hidden="true">
+        {stars.map((s, i) => (
+          <span
+            key={i}
+            style={{
+              left: `${s.left}%`,
+              height: `${s.height}px`,
+              opacity: s.bright,
+              animationDelay: `${s.delay}s`,
+              animationDuration: `${s.dur}s`,
+            }}
+          />
+        ))}
+      </div>
       <div className="lg2-wrap">
-        <div className="auth-card lg2-card px-box" style={{ position: "relative" }}>
+        <div className="auth-card lg2-card px-box" style={{ position: "relative", margin: "auto" }}>
           <button
             type="button"
             id="auth-close-btn"
@@ -439,32 +466,6 @@ export function AuthScreen(): React.ReactElement {
             </form>
           )}
         </div>
-
-        <aside className="lg2-showcase" aria-hidden="true">
-          <div className="lg2-glow" />
-          <img
-            src="/static/assets/promo_wings.png"
-            alt=""
-            className="lg2-wings-img"
-          />
-          <img
-            src="/static/assets/steve.png"
-            alt=""
-            className="lg2-hero-img"
-            style={{ width: 210, height: 210, opacity: 0 }}
-          />
-          <div className="lg2-badges">
-            <span className="lg2-chip">
-              <PxIcon name="rocket" size={14} /> Сборки в 1 клик
-            </span>
-            <span className="lg2-chip">
-              <PxIcon name="sparkles" size={14} /> Объёмные 3D-слои
-            </span>
-            <span className="lg2-chip">
-              <PxIcon name="portal" size={14} /> LAN без VPN
-            </span>
-          </div>
-        </aside>
       </div>
     </div>
   );

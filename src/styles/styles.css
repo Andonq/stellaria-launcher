@@ -359,27 +359,108 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
 }
 
 /* ============================================================
-   AUTH OVERLAY (Millida .lg2 2-column over Cosmic PixelField)
+   AUTH OVERLAY (centered card over Cosmic PixelField)
    ============================================================ */
+
+/* ============================================================
+   INTRO SPLASH (start animation with falling star)
+   ============================================================ */
+.intro-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 18px;
+  background: radial-gradient(ellipse at 50% 40%, #161238 0%, #070811 72%);
+  animation: intro-fade-out 500ms ease 2.6s forwards;
+}
+.intro-star {
+  font-size: 84px;
+  line-height: 1;
+  color: var(--m-supernova);
+  text-shadow:
+    0 0 18px rgba(245, 185, 56, 0.85),
+    0 0 46px rgba(124, 77, 255, 0.55);
+  animation: intro-star-fall 2.3s cubic-bezier(0.35, 0, 0.65, 1) forwards;
+}
+.intro-wordmark {
+  font-size: 34px; font-weight: 900; letter-spacing: 6px;
+  color: #fff;
+  opacity: 0;
+  animation: intro-rise 700ms ease 1.7s forwards;
+}
+.intro-sub {
+  font-size: 13px; font-weight: 700;
+  color: var(--m-fg-muted);
+  opacity: 0;
+  animation: intro-rise 700ms ease 2s forwards;
+}
+@keyframes intro-star-fall {
+  0% {
+    transform: translate(-38vw, -42vh) rotate(0deg) scale(0.7);
+    opacity: 0;
+  }
+  12% { opacity: 1; }
+  78% {
+    transform: translate(0, 0) rotate(540deg) scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(0, 0) rotate(720deg) scale(1.6);
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+@keyframes intro-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes intro-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; visibility: hidden; }
+}
+.auth-starfall {
+  position: absolute; inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.auth-starfall span {
+  position: absolute;
+  top: -160px;
+  width: 2px;
+  background: linear-gradient(to bottom, rgba(103, 238, 255, 0) 0%, rgba(167, 139, 250, 0.9) 60%, rgba(255, 255, 255, 0.95) 100%);
+  box-shadow: 0 0 6px rgba(103, 238, 255, 0.55);
+  animation-name: auth-star-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+@keyframes auth-star-fall {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-14vw, 130vh, 0); }
+}
 .auth-overlay {
   position: fixed;
   inset: 36px 0 0 0;
   z-index: 80;
-  background: radial-gradient(ellipse at 70% 50%, rgba(124, 77, 255, 0.14), rgba(7, 8, 17, 0.55) 70%);
+  background: radial-gradient(ellipse at 50% 38%, #151b3f 0%, #0a0d22 48%, #05060f 100%);
   overflow: hidden;
 }
 .lg2-wrap {
   position: relative; z-index: 1;
   height: 100%; width: 100%;
-  display: grid;
-  grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 36px;
+  justify-content: center;
+  overflow-y: auto;
   padding: 20px 6vw;
 }
 .auth-card {
   display: flex; flex-direction: column; gap: 14px;
   padding: 26px 26px 24px;
+  width: min(460px, 100%);
+  position: relative;
   background-color: var(--m-surface);
   --px-n: 10px; clip-path: var(--px-10);
   --px-ol: rgba(0, 0, 0, 0.55); --px-ol-w: 3px;
@@ -442,12 +523,6 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   max-height: min(68vh, 460px); width: auto;
   image-rendering: pixelated;
   filter: drop-shadow(0 14px 0 rgba(0, 0, 0, 0.4));
-}
-.lg2-wings-img {
-  position: absolute; z-index: 1;
-  width: 240px; opacity: 0.9;
-  transform: translateY(-48px);
-  image-rendering: pixelated;
 }
 .lg2-badges {
   position: relative; z-index: 3;
@@ -1613,7 +1688,6 @@ input[type="range"] { width: 100%; accent-color: var(--m-accent); }
 
 @media (max-width: 940px) {
   .lobby-right-card { display: none; }
-  .lg2-wrap { grid-template-columns: 1fr; justify-items: center; }
   .lg2-showcase { display: none; }
   .wardrobe-layout, .modpacks-split, .lan-hero-wrap, .lan-full-grid, .settings-full-grid {
     grid-template-columns: 1fr; overflow-y: auto;

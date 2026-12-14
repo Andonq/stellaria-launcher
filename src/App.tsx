@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CosmicPixelField } from "./components/CosmicPixelField";
 import { PxSprite } from "./components/PxIcon";
 import { Titlebar } from "./components/Titlebar";
@@ -6,6 +6,7 @@ import { Toast } from "./components/Toast";
 import { ConsoleModal } from "./modals/ConsoleModal";
 import { NewsModal } from "./modals/NewsModal";
 import { AuthScreen } from "./screens/AuthScreen";
+import { IntroSplash } from "./screens/IntroSplash";
 import { LanScreen } from "./screens/LanScreen";
 import { LobbyScreen } from "./screens/LobbyScreen";
 import { ModpacksScreen } from "./screens/ModpacksScreen";
@@ -16,12 +17,29 @@ import type { LauncherSseEvent } from "./types/api";
 
 export default function App(): React.ReactElement {
   const bootstrapApp = useLauncherStore((s) => s.bootstrapApp);
+  const authenticated = useLauncherStore((s) => s.authenticated);
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const handleSseEvent = useLauncherStore((s) => s.handleSseEvent);
+
+  // Стартовая анимация: показываем заставку с падающей звездой.
+  const [introDone, setIntroDone] = useState(false);
+  const introTimer = useRef(0);
+
+  useEffect(() => {
+    introTimer.current = window.setTimeout(() => setIntroDone(true), 3000);
+    return () => window.clearTimeout(introTimer.current);
+  }, []);
 
   useEffect(() => {
     void bootstrapApp();
   }, [bootstrapApp]);
+
+  // После заставки: если не авторизован — сразу открываем регистрацию.
+  useEffect(() => {
+    if (introDone && !authenticated) {
+      useLauncherStore.getState().openAuthModal("ely", "register");
+    }
+  }, [introDone, authenticated]);
 
   // Keep local launcher heartbeat alive while window is open
   useEffect(() => {
@@ -58,6 +76,7 @@ export default function App(): React.ReactElement {
     <>
       <PxSprite />
       <CosmicPixelField />
+      {!introDone ? <IntroSplash /> : null}
       <Titlebar />
       <AuthScreen />
       <LobbyScreen />
