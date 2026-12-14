@@ -38,7 +38,7 @@ import type { CharacterPose } from "../types/api";
 import { Nametag, nametagSpot } from "./Nametag";
 import { SkinFallback2D } from "./SkinFallback2D";
 
-const DEFAULT_STEVE_URL = "/static/assets/steve.png?v=4";
+const DEFAULT_STEVE_URL = "/static/assets/steve.png?v=5";
 
 function appendCacheBust(url: string | null | undefined): string {
   if (!url) return DEFAULT_STEVE_URL;

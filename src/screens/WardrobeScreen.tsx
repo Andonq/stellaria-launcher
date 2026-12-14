@@ -3,6 +3,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconRotate,
+  IconPencil,
   IconSearch,
   IconTrash,
   IconUpload,
@@ -35,7 +36,7 @@ const BUILTIN_SKIN_PRESETS: SavedSkinPreset[] = [
     id: "steve",
     name: "Steve",
     model: "classic",
-    url: "/static/assets/steve.png",
+    url: "/static/assets/steve.png?v=5",
     fallback: "steve",
     builtin: true,
   },
@@ -43,7 +44,7 @@ const BUILTIN_SKIN_PRESETS: SavedSkinPreset[] = [
     id: "alex",
     name: "Alex",
     model: "slim",
-    url: "/static/assets/alex.png",
+    url: "/static/assets/alex.png?v=5",
     fallback: "alex",
     builtin: true,
   },
@@ -125,6 +126,8 @@ export function WardrobeScreen(): React.ReactElement | null {
   const [selectedPresetId, setSelectedPresetId] = useState("");
   const [library, setLibrary] = useState<LibrarySkin[]>(readSkinLibrary);
   const [previewOverrideUrl, setPreviewOverrideUrl] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
 
   const skinFileRef = useRef<HTMLInputElement | null>(null);
   const capeFileRef = useRef<HTMLInputElement | null>(null);
@@ -163,6 +166,9 @@ export function WardrobeScreen(): React.ReactElement | null {
       writeSkinLibrary(nextLibrary);
       setSelectedPresetId(entry.id);
       setPreviewOverrideUrl(dataUrl);
+      // Сразу спрашиваем имя для нового скина
+      setRenamingId(entry.id);
+      setRenameDraft(name);
       // 2) Если вход выполнен — дополнительно загружаем на сервер Stellaria
       if (backendReachable && authenticated) {
         await uploadSkinFile(file, skinModel);
@@ -225,7 +231,24 @@ export function WardrobeScreen(): React.ReactElement | null {
       setSelectedPresetId("");
       setPreviewOverrideUrl(null);
     }
+    if (renamingId === id) setRenamingId(null);
     showToast("Скин удалён из галереи");
+  };
+
+  const startRename = (id: string, currentName: string) => {
+    setRenamingId(id);
+    setRenameDraft(currentName);
+  };
+
+  const commitRename = () => {
+    if (!renamingId) return;
+    const name = renameDraft.trim().slice(0, 40);
+    const next = library.map((s) =>
+      s.id === renamingId && name ? { ...s, name } : s
+    );
+    setLibrary(next);
+    writeSkinLibrary(next);
+    setRenamingId(null);
   };
 
   const handleCapeFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -564,15 +587,50 @@ export function WardrobeScreen(): React.ReactElement | null {
                     </span>
                   </button>
                   {!preset.builtin ? (
-                    <button
-                      type="button"
-                      className="skin-preset-delete"
-                      aria-label={`Удалить «${preset.name}»`}
-                      title="Удалить из галереи"
-                      onClick={() => removeLibrarySkin(preset.id)}
-                    >
-                      <IconTrash size={12} />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="skin-preset-rename-btn"
+                        aria-label={`Переименовать «${preset.name}»`}
+                        title="Переименовать"
+                        onClick={() => startRename(preset.id, preset.name)}
+                      >
+                        <IconPencil size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="skin-preset-delete"
+                        aria-label={`Удалить «${preset.name}»`}
+                        title="Удалить из галереи"
+                        onClick={() => removeLibrarySkin(preset.id)}
+                      >
+                        <IconTrash size={12} />
+                      </button>
+                    </>
+                  ) : null}
+                  {renamingId === preset.id && !preset.builtin ? (
+                    <div className="skin-preset-rename">
+                      <input
+                        autoFocus
+                        className="field-input"
+                        value={renameDraft}
+                        maxLength={40}
+                        aria-label="Имя скина"
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename();
+                          } else if (e.key === "Escape") {
+                            setRenamingId(null);
+                          }
+                        }}
+                        onBlur={() => commitRename()}
+                      />
+                      <span className="skin-preset-rename-hint">
+                        Enter — сохранить · Esc — отмена
+                      </span>
+                    </div>
                   ) : null}
                 </div>
               ))}

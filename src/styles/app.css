@@ -1547,6 +1547,62 @@ textarea {
   border-color: rgba(239, 68, 100, 0.35);
 }
 
+.skin-preset-rename-btn {
+  position: absolute;
+  top: 6px;
+  right: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: #71717a;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+  z-index: 3;
+}
+
+.skin-preset-wrap:hover .skin-preset-rename-btn,
+.skin-preset-rename-btn:focus-visible {
+  opacity: 1;
+}
+
+.skin-preset-rename-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--border-hover);
+}
+
+.skin-preset-rename {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  background: rgba(9, 9, 11, 0.92);
+}
+
+.skin-preset-rename .field-input {
+  width: 100%;
+  text-align: center;
+}
+
+.skin-preset-rename-hint {
+  font-size: 9.5px;
+  color: #71717a;
+  white-space: nowrap;
+}
+
 .skin-preset-card {
   display: flex;
   flex-direction: column;

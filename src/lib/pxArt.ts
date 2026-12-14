@@ -636,7 +636,7 @@ export function drawPixelHead(
   };
 
   const src =
-    skinUrl || (fallbackType === "alex" ? null : "/static/assets/steve.png?v=4");
+    skinUrl || (fallbackType === "alex" ? null : "/static/assets/steve.png?v=5");
   if (!src) {
     paintAlexFallback();
     return;
