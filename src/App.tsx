@@ -26,15 +26,25 @@ export default function App(): React.ReactElement {
   const introTimer = useRef(0);
 
   useEffect(() => {
-    introTimer.current = window.setTimeout(() => setIntroDone(true), 3000);
-    return () => window.clearTimeout(introTimer.current);
+    // В момент начала затухания заставки (2.6с) сразу открываем регистрацию:
+    // она проявляется сквозь фейд без задержки, меню за кадром не мигает.
+    const openTimer = window.setTimeout(() => {
+      const st = useLauncherStore.getState();
+      if (!st.authenticated) st.openAuthModal("ely", "register");
+    }, 2600);
+    introTimer.current = window.setTimeout(() => setIntroDone(true), 3150);
+    return () => {
+      window.clearTimeout(openTimer);
+      window.clearTimeout(introTimer.current);
+    };
   }, []);
 
   useEffect(() => {
     void bootstrapApp();
   }, [bootstrapApp]);
 
-  // После заставки: если не авторизован — сразу открываем регистрацию.
+  // После заставки и после выхода из аккаунта: если не авторизован —
+  // возвращаемся на экран регистрации (закрыть его до входа нельзя).
   useEffect(() => {
     if (introDone && !authenticated) {
       useLauncherStore.getState().openAuthModal("ely", "register");

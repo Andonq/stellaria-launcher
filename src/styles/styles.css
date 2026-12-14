@@ -420,25 +420,58 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   from { opacity: 1; }
   to { opacity: 0; visibility: hidden; }
 }
-.auth-starfall {
+.auth-cosmos {
   position: absolute; inset: 0;
   overflow: hidden;
   pointer-events: none;
   z-index: 0;
 }
-.auth-starfall span {
+.auth-nebula {
   position: absolute;
-  top: -160px;
-  width: 2px;
-  background: linear-gradient(to bottom, rgba(103, 238, 255, 0) 0%, rgba(167, 139, 250, 0.9) 60%, rgba(255, 255, 255, 0.95) 100%);
-  box-shadow: 0 0 6px rgba(103, 238, 255, 0.55);
-  animation-name: auth-star-fall;
-  animation-timing-function: linear;
+  border-radius: 50%;
+  filter: blur(70px);
+  mix-blend-mode: screen;
+}
+.auth-nebula-a {
+  width: 62vw; height: 62vw; left: -16vw; top: -22vh;
+  background: radial-gradient(circle, rgba(124, 77, 255, 0.5) 0%, rgba(124, 77, 255, 0) 70%);
+  animation: nebula-a 26s ease-in-out infinite alternate;
+}
+.auth-nebula-b {
+  width: 56vw; height: 56vw; right: -18vw; bottom: -24vh;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.38) 0%, rgba(34, 211, 238, 0) 70%);
+  animation: nebula-b 34s ease-in-out infinite alternate;
+}
+.auth-nebula-c {
+  width: 42vw; height: 42vw; left: 28vw; top: 38vh;
+  background: radial-gradient(circle, rgba(236, 72, 153, 0.28) 0%, rgba(236, 72, 153, 0) 70%);
+  animation: nebula-c 40s ease-in-out infinite alternate;
+}
+.auth-stars { position: absolute; inset: 0; }
+.auth-stars span {
+  position: absolute;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(190, 225, 255, 0.9);
+  animation-name: star-twinkle;
+  animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
 }
-@keyframes auth-star-fall {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(-14vw, 130vh, 0); }
+@keyframes nebula-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(9vw, 7vh, 0) scale(1.18); }
+}
+@keyframes nebula-b {
+  from { transform: translate3d(0, 0, 0) scale(1.12); }
+  to { transform: translate3d(-8vw, -6vh, 0) scale(1); }
+}
+@keyframes nebula-c {
+  from { transform: translate3d(0, 0, 0) scale(0.85); opacity: 0.7; }
+  to { transform: translate3d(-6vw, 5vh, 0) scale(1.25); opacity: 1; }
+}
+@keyframes star-twinkle {
+  0%, 100% { opacity: 0.15; transform: scale(0.7); }
+  50% { opacity: 0.95; transform: scale(1.2); }
 }
 .auth-overlay {
   position: fixed;

@@ -18,6 +18,7 @@ export function AuthScreen(): React.ReactElement {
   const startElyLogin = useLauncherStore((s) => s.startElyLogin);
   const loginElyDirect = useLauncherStore((s) => s.loginElyDirect);
   const openElyBrowser = useLauncherStore((s) => s.openElyBrowser);
+  const authenticated = useLauncherStore((s) => s.authenticated);
 
   const [provider, setProvider] = useState<AuthProviderTab>("ely");
   const [mode, setMode] = useState<AuthMode>("login");
@@ -54,15 +55,15 @@ export function AuthScreen(): React.ReactElement {
   const showOverlay = authModalOpen;
   const isReg = mode === "register";
 
-  // Звёздный дождь для фона окна входа/регистрации.
-  const stars = useMemo(
+  // Космический фон: мерцающие звёзды (туманности — чистый CSS).
+  const cosmosStars = useMemo(
     () =>
-      Array.from({ length: 70 }, () => ({
+      Array.from({ length: 90 }, () => ({
         left: Math.random() * 100,
-        delay: Math.random() * 2.4,
-        dur: 1.6 + Math.random() * 2.2,
-        height: 60 + Math.random() * 110,
-        bright: 0.35 + Math.random() * 0.65,
+        top: Math.random() * 100,
+        size: 1 + Math.random() * 2.2,
+        delay: Math.random() * 4,
+        dur: 2 + Math.random() * 3.5,
       })),
     []
   );
@@ -117,32 +118,40 @@ export function AuthScreen(): React.ReactElement {
 
   return (
     <div id="auth-overlay" className={showOverlay ? "auth-overlay" : "auth-overlay hidden"}>
-      <div className="auth-starfall" aria-hidden="true">
-        {stars.map((s, i) => (
-          <span
-            key={i}
-            style={{
-              left: `${s.left}%`,
-              height: `${s.height}px`,
-              opacity: s.bright,
-              animationDelay: `${s.delay}s`,
-              animationDuration: `${s.dur}s`,
-            }}
-          />
-        ))}
+      <div className="auth-cosmos" aria-hidden="true">
+        <div className="auth-nebula auth-nebula-a" />
+        <div className="auth-nebula auth-nebula-b" />
+        <div className="auth-nebula auth-nebula-c" />
+        <div className="auth-stars">
+          {cosmosStars.map((s, i) => (
+            <span
+              key={i}
+              style={{
+                left: `${s.left}%`,
+                top: `${s.top}%`,
+                width: `${s.size}px`,
+                height: `${s.size}px`,
+                animationDelay: `${s.delay}s`,
+                animationDuration: `${s.dur}s`,
+              }}
+            />
+          ))}
+        </div>
       </div>
       <div className="lg2-wrap">
         <div className="auth-card lg2-card px-box" style={{ position: "relative", margin: "auto" }}>
-          <button
-            type="button"
-            id="auth-close-btn"
-            className="mc-btn mc-btn-dark btn-xs"
-            style={{ position: "absolute", top: 14, right: 14 }}
-            onClick={() => setAuthModalOpen(false)}
-            aria-label="Закрыть окно входа"
-          >
-            ✕
-          </button>
+          {authenticated ? (
+            <button
+              type="button"
+              id="auth-close-btn"
+              className="mc-btn mc-btn-dark btn-xs"
+              style={{ position: "absolute", top: 14, right: 14 }}
+              onClick={() => setAuthModalOpen(false)}
+              aria-label="Закрыть окно входа"
+            >
+              ✕
+            </button>
+          ) : null}
 
           <div className="auth-brand-row">
             <span className="brand-badge-lg" aria-hidden="true">
