@@ -376,13 +376,30 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   animation: intro-fade-out 350ms ease-out 2.4s forwards;
 }
 .intro-star {
+  position: relative;
   font-size: 84px;
   line-height: 1;
   color: var(--m-supernova);
   text-shadow:
     0 0 18px rgba(245, 185, 56, 0.85),
     0 0 46px rgba(124, 77, 255, 0.55);
-  animation: intro-star-fall-v2 2.3s cubic-bezier(0.45, 0, 0.25, 1) forwards, intro-star-glow 0.8s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+  animation: intro-star-fall-v3 2.3s linear forwards;
+}
+/* Мягкое гало позади звезды: только transform/opacity (композитор, без repaint'ов) */
+.intro-star::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 220px;
+  height: 220px;
+  margin: -110px 0 0 -110px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(245, 185, 56, 0.45) 0%, rgba(124, 77, 255, 0.25) 45%, transparent 72%);
+  z-index: -1;
+  animation: intro-star-glow-v3 1.3s ease-in-out infinite alternate;
+  will-change: transform, opacity;
 }
 .intro-wordmark {
   font-size: 34px; font-weight: 900; letter-spacing: 6px;
@@ -1746,18 +1763,39 @@ input[type="range"] { width: 100%; accent-color: var(--m-accent); }
 }
 
 /* ═══ Motion polish v2: entry animations, comets, breathing ═══ */
-@keyframes intro-star-fall-v2 {
-  0% { transform: translate(-38vw, -42vh) rotate(0deg) scale(0.55); opacity: 0; }
-  10% { opacity: 1; }
-  55% { transform: translate(-12vw, -13vh) rotate(300deg) scale(0.95); opacity: 1; }
-  76% { transform: translate(0, 0) rotate(560deg) scale(1.3); opacity: 1; }
-  84% { transform: translate(0, 2.5vh) rotate(620deg) scale(0.94); opacity: 1; }
-  92% { transform: translate(0, -1vh) rotate(680deg) scale(1.14); opacity: 1; }
-  100% { transform: translate(0, 0) rotate(720deg) scale(1.75); opacity: 0; filter: blur(2px); }
+/* v3: плавное падение — easing каждой фазы задан внутри keyframes,
+   только translate3d/rotate/scale/opacity (композитор), без filter blur */
+@keyframes intro-star-fall-v3 {
+  0% {
+    transform: translate3d(-38vw, -42vh, 0) rotate(-40deg) scale(0.6);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.5, 0, 1, 1); /* разгон сверху */
+  }
+  8% { opacity: 1; }
+  66% {
+    transform: translate3d(0, 0, 0) rotate(300deg) scale(1.06);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.35, 1); /* отскок вверх, замедление */
+  }
+  76% {
+    transform: translate3d(0, -2.4vh, 0) rotate(330deg) scale(0.98);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.55, 0, 0.85, 0.4); /* падение обратно, разгон */
+  }
+  86% {
+    transform: translate3d(0, 0, 0) rotate(360deg) scale(1.1);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.3, 0, 0.4, 1); /* установка и вспышка */
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(360deg) scale(1.5);
+    opacity: 0;
+  }
 }
-@keyframes intro-star-glow {
-  from { text-shadow: 0 0 12px rgba(245, 185, 56, 0.65), 0 0 30px rgba(124, 77, 255, 0.4); }
-  to { text-shadow: 0 0 26px rgba(245, 185, 56, 1), 0 0 64px rgba(124, 77, 255, 0.85); }
+/* Пульсация гало — только transform/opacity, без repaint'ов text-shadow */
+@keyframes intro-star-glow-v3 {
+  from { opacity: 0.5; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1.18); }
 }
 @keyframes intro-wordmark-v2 {
   0% { opacity: 0; transform: translateY(16px) scale(0.9); letter-spacing: 15px; filter: blur(7px); }
