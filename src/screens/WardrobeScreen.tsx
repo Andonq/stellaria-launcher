@@ -224,12 +224,23 @@ export function WardrobeScreen(): React.ReactElement | null {
   };
 
   const removeLibrarySkin = (id: string) => {
+    const wasActive = selectedPresetId === id;
     const nextLibrary = library.filter((s) => s.id !== id);
     setLibrary(nextLibrary);
     writeSkinLibrary(nextLibrary);
-    if (selectedPresetId === id) {
+    if (wasActive) {
       setSelectedPresetId("");
       setPreviewOverrideUrl(null);
+      // Скин должен полностью пропасть: сбрасываем и скин на сервере Stellaria
+      if (backendReachable && authenticated) {
+        void (async () => {
+          try {
+            await deleteSkin();
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err));
+          }
+        })();
+      }
     }
     if (renamingId === id) setRenamingId(null);
     showToast("Скин удалён из галереи");
