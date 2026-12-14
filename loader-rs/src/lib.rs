@@ -35,6 +35,8 @@ pub struct ReleaseInfo {
     pub download_url: String,
     pub size: u64,
     pub sha256: Option<String>,
+    /// Текст релиза (changelog) — показывается в экране force update.
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,11 +171,19 @@ pub fn parse_release_json(v: &Value) -> Result<ReleaseInfo, String> {
         .map(|h| h.trim().to_ascii_lowercase())
         .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()));
 
+    let body = v
+        .get("body")
+        .and_then(|b| b.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     Ok(ReleaseInfo {
         tag_name,
         download_url,
         size,
         sha256,
+        body,
     })
 }
 

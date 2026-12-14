@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { AppShell } from "./components/AppShell";
 import { CosmicPixelField } from "./components/CosmicPixelField";
 import { PxSprite } from "./components/PxIcon";
+import { SplashScreen } from "./components/SplashScreen";
 import { Toast } from "./components/Toast";
 import { ConsoleModal } from "./modals/ConsoleModal";
 import { NewsModal } from "./modals/NewsModal";
 import { AuthScreen } from "./screens/AuthScreen";
-import { IntroSplash } from "./screens/IntroSplash";
 import { LanScreen } from "./screens/LanScreen";
 import { LobbyScreen } from "./screens/LobbyScreen";
 import { ModpacksScreen } from "./screens/ModpacksScreen";
@@ -32,7 +32,6 @@ export default function App(): React.ReactElement {
   const handleSseEvent = useLauncherStore((s) => s.handleSseEvent);
 
   const [introDone, setIntroDone] = useState<boolean>(() => shouldSkipIntro());
-  const introTimer = useRef(0);
   const autoOpenedAuthRef = useRef(false);
 
   useEffect(() => {
@@ -51,11 +50,9 @@ export default function App(): React.ReactElement {
         st.openAuthModal("ely", "register");
       }
     }, 2400);
-    introTimer.current = window.setTimeout(() => setIntroDone(true), 2850);
     return () => {
       window.clearTimeout(prewarmTimer);
       window.clearTimeout(openTimer);
-      window.clearTimeout(introTimer.current);
     };
   }, [introDone]);
 
@@ -113,7 +110,7 @@ export default function App(): React.ReactElement {
     <>
       <PxSprite />
       <CosmicPixelField />
-      {!introDone ? <IntroSplash /> : null}
+      {!introDone ? <SplashScreen onDone={() => setIntroDone(true)} /> : null}
       <AppShell>
         <LobbyScreen />
         <WardrobeScreen />

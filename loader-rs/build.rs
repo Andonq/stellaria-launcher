@@ -2,6 +2,12 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=../launcher-rs/assets/icon.ico");
+    println!("cargo:rerun-if-env-changed=STELLARIA_SKIP_WINRES");
+    // STELLARIA_SKIP_WINRES=1 — пропустить встраивание ресурсов (нужно для
+    // `cargo test` в окружениях, где cvtres/link.exe падают с CVT1100).
+    if std::env::var_os("STELLARIA_SKIP_WINRES").is_some() {
+        return;
+    }
     #[cfg(windows)]
     {
         let mut res = winres::WindowsResource::new();

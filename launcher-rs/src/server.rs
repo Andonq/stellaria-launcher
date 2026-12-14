@@ -891,6 +891,60 @@ async fn sse_events(State(rt): State<Arc<LauncherRuntime>>) -> Response {
 }
 
 // ---------------------------------------------------------------------------
+// Автообновление (force update) — см. модуль `updater`.
+// ---------------------------------------------------------------------------
+
+async fn update_check() -> Json<crate::updater::UpdateCheckResult> {
+    Json(crate::updater::check_update().await)
+}
+
+async fn update_download() -> Response {
+    match crate::updater::start_download() {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+/// Перезапуск: отвечаем UI и откладываем spawn+exit на 300 мс.
+async fn update_relaunch() -> Json<Value> {
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::updater::relaunch_and_exit();
+    });
+    Json(json!({ "ok": true }))
+}
+
+/// SSE-поток событий обновления: `started` / `progress` / `finished` / `failed`.
+async fn update_events() -> Response {
+    let rx = crate::updater::subscribe();
+    let stream = futures_util::stream::unfold(rx, move |mut rx| async move {
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Ok(ev) => Some((
+                    format!("data: {}\n\n", serde_json::to_string(&ev).unwrap_or_default()),
+                    rx,
+                )),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    Some((String::from(": keepalive\n\n"), rx))
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+            },
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                Some((String::from(": keepalive\n\n"), rx))
+            }
+        }
+    })
+    .map(|item| Ok::<String, std::convert::Infallible>(item));
+    let body = axum::body::Body::from_stream(stream);
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONNECTION, "keep-alive")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+// ---------------------------------------------------------------------------
 // Auth (зеркало секции "Auth & Skins").
 // ---------------------------------------------------------------------------
 
@@ -2278,6 +2332,11 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/settings/open-data-dir", post(open_data_dir))
         .route("/system-info", get(get_system_info))
         .route("/news", get(get_launcher_news))
+        // Автообновление (force update).
+        .route("/update/check", post(update_check))
+        .route("/update/events", get(update_events))
+        .route("/update/download", post(update_download))
+        .route("/update/relaunch", post(update_relaunch))
         .with_state(rt_api);
 
     let _ui_dir = resolve_ui_dir();

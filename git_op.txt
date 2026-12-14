@@ -1,0 +1,19 @@
+﻿git : warning: in the working copy of 'Cargo.lock', LF will be replaced by CRLF the next time Git touches it
+строка:1 знак:1
++ git add -A -- . ':(exclude)commit_msg.txt' 2>&1 | Out-File git_op.txt ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: in the... Git touches it:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: in the working copy of 'index.html', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'launcher-rs/Cargo.toml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'launcher-rs/build.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'launcher-rs/src/server.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'launcher/ui/index.html', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'loader-rs/build.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'loader-rs/src/lib.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package-lock.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/App.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/main.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/styles/app.css', LF will be replaced by CRLF the next time Git touches it
