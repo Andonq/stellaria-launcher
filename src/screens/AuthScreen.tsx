@@ -122,6 +122,8 @@ export function AuthScreen(): React.ReactElement {
         <div className="auth-nebula auth-nebula-a" />
         <div className="auth-nebula auth-nebula-b" />
         <div className="auth-nebula auth-nebula-c" />
+        <div className="auth-comet auth-comet-a" />
+        <div className="auth-comet auth-comet-b" />
         <div className="auth-stars">
           {cosmosStars.map((s, i) => (
             <span
@@ -227,6 +229,7 @@ export function AuthScreen(): React.ReactElement {
             </button>
           </div>
 
+          <div key={provider + ":" + mode} className="auth-pane">
           {provider === "ely" ? (
             mode === "login" ? (
               <div className="stack" style={{ gap: "10px" }}>
@@ -474,6 +477,7 @@ export function AuthScreen(): React.ReactElement {
               </button>
             </form>
           )}
+          </div>
         </div>
       </div>
     </div>
