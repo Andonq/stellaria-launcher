@@ -7,7 +7,7 @@ export function IntroSplash(): React.ReactElement {
         <IconSparkle size={26} />
       </div>
       <div className="intro-wordmark">STELLARIA</div>
-      <div className="intro-sub">v3.2</div>
+      <div className="intro-sub">v1.2.1</div>
     </div>
   );
 }

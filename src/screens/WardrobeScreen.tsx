@@ -21,8 +21,7 @@ interface SavedSkinPreset {
 }
 
 const SAVED_SKIN_PRESETS: SavedSkinPreset[] = [
-  { id: "current", name: "Zloy_Divan", model: "classic", fallback: "steve" },
-  { id: "steve", name: "Classic Steve", model: "classic", fallback: "steve" },
+  { id: "steve", name: "Steve", model: "classic", fallback: "steve" },
   { id: "alex", name: "Alex Slim", model: "slim", fallback: "alex" },
   { id: "pilot", name: "Pilot Engineer", model: "classic", fallback: "steve" },
   { id: "void", name: "Void Walker", model: "slim", fallback: "alex" },
@@ -70,7 +69,7 @@ export function WardrobeScreen(): React.ReactElement | null {
   const activeSkinUrl = authenticated ? elySkinUrl : null;
   const activeCapeUrl = authenticated ? elyCapeUrl : null;
   const activeSlim = authenticated ? elySlim : skinModel === "slim";
-  const displayNick = authenticated && user?.username ? user.username : "Zloy_Divan";
+  const displayNick = authenticated && user?.username ? user.username : "Steve";
   const animLabel = HOME_POSE_LABELS[pose] ?? "Стойка";
 
   const handleSkinFile = async (e: ChangeEvent<HTMLInputElement>) => {

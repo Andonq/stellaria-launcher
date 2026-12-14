@@ -18,6 +18,7 @@ export function AuthScreen(): React.ReactElement | null {
   const startElyLogin = useLauncherStore((s) => s.startElyLogin);
   const loginElyDirect = useLauncherStore((s) => s.loginElyDirect);
   const openElyBrowser = useLauncherStore((s) => s.openElyBrowser);
+  const loginOffline = useLauncherStore((s) => s.loginOffline);
 
   const [provider, setProvider] = useState<AuthProviderTab>("ely");
   const [mode, setMode] = useState<AuthMode>("login");
@@ -29,6 +30,7 @@ export function AuthScreen(): React.ReactElement | null {
   const [registerOpened, setRegisterOpened] = useState(false);
 
   const [username, setUsername] = useState("");
+  const [offlineNick, setOfflineNick] = useState("");
   const [password, setPassword] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [serverUrl, setServerUrl] = useState(defaultServerUrl);
@@ -78,6 +80,20 @@ export function AuthScreen(): React.ReactElement | null {
     }
   };
 
+  const handleOfflineSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await loginOffline(offlineNick);
+      setOfflineNick("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleStellariaSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -116,7 +132,9 @@ export function AuthScreen(): React.ReactElement | null {
             <div className="settings-hint">
               {provider === "ely"
                 ? "Авторизация через Ely.by для 3D-скинов"
-                : "Локальный профиль Stellaria и LAN-комнаты"}
+                : provider === "offline"
+                  ? "Офлайн-профиль: только игровой ник"
+                  : "Локальный профиль Stellaria и LAN-комнаты"}
             </div>
           </div>
           <button
@@ -130,7 +148,7 @@ export function AuthScreen(): React.ReactElement | null {
           </button>
         </div>
 
-        <div className="segmented-2">
+        <div className="segmented-3">
           <button
             id="provider-tab-ely"
             type="button"
@@ -141,6 +159,17 @@ export function AuthScreen(): React.ReactElement | null {
             }}
           >
             Ely.by
+          </button>
+          <button
+            id="provider-tab-offline"
+            type="button"
+            className={`seg-btn ${provider === "offline" ? "active" : ""}`}
+            onClick={() => {
+              setProvider("offline");
+              setError(null);
+            }}
+          >
+            Офлайн
           </button>
           <button
             id="provider-tab-stellaria"
@@ -309,6 +338,40 @@ export function AuthScreen(): React.ReactElement | null {
               </button>
             </div>
           )
+        ) : provider === "offline" ? (
+          <form
+            id="offline-auth-form"
+            onSubmit={handleOfflineSubmit}
+            style={{ display: "flex", flexDirection: "column", gap: 10 }}
+          >
+            <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+              <span className="settings-hint">Игровой ник</span>
+              <input
+                id="offline-nick-input"
+                type="text"
+                className="field-input"
+                placeholder="Steve"
+                value={offlineNick}
+                onChange={(e) => setOfflineNick(e.target.value)}
+                required
+              />
+            </label>
+
+            {error ? (
+              <div id="offline-auth-error" className="error-banner">
+                {error}
+              </div>
+            ) : null}
+
+            <button
+              id="offline-submit-btn"
+              type="submit"
+              className="btn-primary"
+              disabled={busy}
+            >
+              {busy ? "Создание профиля..." : "Играть офлайн"}
+            </button>
+          </form>
         ) : (
           <form
             id="auth-form"

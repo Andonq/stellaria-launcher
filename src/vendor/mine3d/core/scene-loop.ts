@@ -818,6 +818,12 @@ export class SkinViewEngine {
     return this._modelType;
   }
 
+  setOuterLayerVisible(visible: boolean): void {
+    this.playerObject.skin.setOuterLayerVisible(visible);
+    this._outerVoxels.syncVisibility(visible, true);
+    this._shadersStale = true;
+  }
+
   /** Включить/выключить сбор телеметрии и активные debug-оверлеи */
   setDebugEnabled(enabled: boolean): void {
     this._debugEnabled = !!enabled;

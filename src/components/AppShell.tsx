@@ -1,10 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  closeWindow,
-  minimizeWindow,
-  toggleMaximizeWindow,
-} from "../lib/windowControls";
-import {
   getSelectedPackFromState,
   useLauncherStore,
 } from "../state/useLauncherStore";
@@ -14,15 +9,12 @@ import {
   IconCheck,
   IconHanger,
   IconLogOut,
-  IconMinus,
   IconPuzzle,
   IconRefresh,
   IconSettings,
   IconSparkle,
-  IconSquare,
   IconTerminal,
   IconUsers,
-  IconX,
 } from "./Icons";
 import { PixelHeadCanvas } from "./PxIcon";
 
@@ -85,12 +77,12 @@ export function AppShell({ children }: AppShellProps): React.ReactElement {
   const progressMsg = snapshot?.progress?.message || "";
   const isInstalling = !!progressMsg && progressPct > 0 && progressPct < 100;
 
-  const displayUsername =
-    authenticated && user?.username ? user.username : "Zloy_Divan";
-  const onlineSubtext =
-    rooms.length > 0
+  const displayUsername = user?.username || "Steve";
+  const onlineSubtext = authenticated
+    ? rooms.length > 0
       ? `В сети · ${rooms.length} миров`
-      : "В сети · 3 друга";
+      : "В сети"
+    : "Гость";
 
   const openModpacks = async (mode: "library" | "mods") => {
     setModpacksMode(mode);
@@ -229,36 +221,6 @@ export function AppShell({ children }: AppShellProps): React.ReactElement {
           >
             <IconSettings size={15} />
           </button>
-
-          <div className="win-controls">
-            <button
-              type="button"
-              className="win-btn"
-              aria-label="Свернуть окно"
-              title="Свернуть"
-              onClick={() => void minimizeWindow()}
-            >
-              <IconMinus size={12} />
-            </button>
-            <button
-              type="button"
-              className="win-btn"
-              aria-label="Развернуть окно"
-              title="Развернуть"
-              onClick={() => void toggleMaximizeWindow()}
-            >
-              <IconSquare size={11} />
-            </button>
-            <button
-              type="button"
-              className="win-btn win-close"
-              aria-label="Закрыть окно"
-              title="Закрыть"
-              onClick={() => void closeWindow()}
-            >
-              <IconX size={13} />
-            </button>
-          </div>
         </div>
       </header>
 
@@ -277,7 +239,9 @@ export function AppShell({ children }: AppShellProps): React.ReactElement {
             </span>
             <span className="sidebar-brand-text">
               <span className="sidebar-brand-title">STELLARIA</span>
-              <span className="sidebar-brand-ver">v3.2</span>
+              <span className="sidebar-brand-ver">
+                v{snapshot?.launcher_version || "1.2.1"}
+              </span>
             </span>
           </button>
 

@@ -6,7 +6,7 @@
 //! [`LauncherRuntime`] (зеркало `LauncherRuntime` из Python) с SSE-шинованием
 //! событий (`/api/events`).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -34,6 +34,199 @@ use crate::mc_engine::modpack::{self, LaunchOpts};
 
 /// Максимум строк в кольцевом буфере логов (зеркало `deque(maxlen=300)`).
 const MAX_LOGS: usize = 300;
+/// Pure-Rust RFC 1321 MD5 для офлайн-UUID Minecraft (`OfflinePlayer:<nick>`).
+fn md5_digest(input: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+
+    let mut msg = input.to_vec();
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_le_bytes());
+
+    let mut a0: u32 = 0x67452301;
+    let mut b0: u32 = 0xefcdab89;
+    let mut c0: u32 = 0x98badcfe;
+    let mut d0: u32 = 0x10325476;
+
+    for chunk in msg.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for (i, w) in m.iter_mut().enumerate() {
+            let j = i * 4;
+            *w = u32::from_le_bytes([chunk[j], chunk[j + 1], chunk[j + 2], chunk[j + 3]]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let temp = d;
+            d = c;
+            c = b;
+            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
+            b = b.wrapping_add(sum.rotate_left(S[i]));
+            a = temp;
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..16].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+/// Стандартный UUIDv3 Minecraft для офлайн-игрока (`OfflinePlayer:<username>`).
+fn offline_player_uuid(username: &str) -> String {
+    let input = format!("OfflinePlayer:{username}");
+    let mut hash = md5_digest(input.as_bytes());
+    hash[6] = (hash[6] & 0x0f) | 0x30;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        hash[0], hash[1], hash[2], hash[3],
+        hash[4], hash[5],
+        hash[6], hash[7],
+        hash[8], hash[9],
+        hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]
+    )
+}
+
+fn playtime_file_path() -> PathBuf {
+    config::get_data_dir().join("playtime.json")
+}
+
+fn load_playtime_map() -> HashMap<String, u64> {
+    let path = playtime_file_path();
+    let Ok(text) = fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
+        return HashMap::new();
+    };
+    obj.into_iter()
+        .filter_map(|(k, v)| v.as_u64().map(|secs| (k, secs)))
+        .collect()
+}
+
+fn save_playtime_map(map: &HashMap<String, u64>) {
+    let path = playtime_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let val = serde_json::to_value(map).unwrap_or_else(|_| json!({}));
+    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+        let _ = fs::write(&path, pretty);
+    }
+}
+
+fn record_playtime_seconds(slug: &str, added_secs: u64) {
+    if slug.is_empty() || added_secs == 0 {
+        return;
+    }
+    let mut map = load_playtime_map();
+    let cur = map.get(slug).copied().unwrap_or(0);
+    map.insert(slug.to_string(), cur.saturating_add(added_secs));
+    save_playtime_map(&map);
+}
+
+/// Прочитать реальное наигранное время из `saves/*/stats/*.json` (20 тиков = 1 сек).
+fn read_world_stats_seconds(instance_dir: &std::path::Path) -> u64 {
+    let saves_dir = instance_dir.join("saves");
+    let Ok(worlds) = fs::read_dir(&saves_dir) else {
+        return 0;
+    };
+    let mut total_ticks: u64 = 0;
+    for world_entry in worlds.flatten() {
+        let world_path = world_entry.path();
+        if !world_path.is_dir() {
+            continue;
+        }
+        let stats_dir = world_path.join("stats");
+        let Ok(stat_files) = fs::read_dir(&stats_dir) else {
+            continue;
+        };
+        for file_entry in stat_files.flatten() {
+            let fp = file_entry.path();
+            if fp.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&fp) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let ticks = v
+                .pointer("/stats/minecraft:custom/minecraft:play_time")
+                .and_then(|x| x.as_u64())
+                .or_else(|| {
+                    v.pointer("/stats/minecraft:custom/minecraft:play_one_minute")
+                        .and_then(|x| x.as_u64())
+                })
+                .or_else(|| v.get("stat.playOneMinute").and_then(|x| x.as_u64()))
+                .unwrap_or(0);
+            total_ticks = total_ticks.saturating_add(ticks);
+        }
+    }
+    total_ticks / 20
+}
+
+fn effective_pack_playtime(slug: &str, stored_map: &HashMap<String, u64>) -> u64 {
+    if slug.is_empty() {
+        return 0;
+    }
+    let stored = stored_map.get(slug).copied().unwrap_or(0);
+    let inst = config::get_instances_dir().join(slug);
+    let mc_secs = read_world_stats_seconds(&inst);
+    stored.max(mc_secs)
+}
+
+fn collect_all_playtime() -> HashMap<String, u64> {
+    let stored = load_playtime_map();
+    let mut slugs: HashSet<String> = stored.keys().cloned().collect();
+    if let Ok(entries) = fs::read_dir(config::get_instances_dir()) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    slugs.insert(name.to_string());
+                }
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for slug in slugs {
+        out.insert(slug.clone(), effective_pack_playtime(&slug, &stored));
+    }
+    out
+}
+
 /// Значение `max_players` при создании LAN-комнаты (зеркало дефолта
 /// `create_room(..., max_players=8)` в `api_client.py`).
 const DEFAULT_MAX_PLAYERS: i64 = 8;
@@ -137,6 +330,7 @@ pub struct LauncherRuntime {
     game_pid: Mutex<Option<u32>>,
     game_exit_code: Mutex<Option<Arc<std::sync::atomic::AtomicI32>>>,
     running_pack: Mutex<Option<Value>>,
+    game_started_ms: AtomicU64,
     detected_lan_port: Mutex<Option<u16>>,
     host_tunnel: Mutex<Option<LanHostTunnel>>,
     host_room: Mutex<Option<Value>>,
@@ -170,6 +364,7 @@ impl LauncherRuntime {
             game_pid: Mutex::new(None),
             game_exit_code: Mutex::new(None),
             running_pack: Mutex::new(None),
+            game_started_ms: AtomicU64::new(0),
             detected_lan_port: Mutex::new(None),
             host_tunnel: Mutex::new(None),
             host_room: Mutex::new(None),
@@ -289,12 +484,14 @@ impl LauncherRuntime {
         *self.game_pid.lock().unwrap() = Some(pid);
         *self.game_exit_code.lock().unwrap() = Some(exit_code);
         *self.running_pack.lock().unwrap() = Some(pack);
+        self.game_started_ms.store(now_ms(), Ordering::SeqCst);
     }
 
     pub fn clear_game(&self) {
         *self.game_pid.lock().unwrap() = None;
         *self.game_exit_code.lock().unwrap() = None;
         *self.running_pack.lock().unwrap() = None;
+        self.game_started_ms.store(0, Ordering::SeqCst);
     }
 
     pub fn game_pid(&self) -> Option<u32> {
@@ -325,7 +522,10 @@ impl LauncherRuntime {
         };
         let ely_secret = cfg.effective_ely_client_secret();
         let ely_has_secret = !ely_secret.is_empty() && ely_secret != config::DEFAULT_ELY_CLIENT_SECRET;
+        let started = self.game_started_ms.load(Ordering::SeqCst);
+        let playtime_by_slug = collect_all_playtime();
         json!({
+            "launcher_version": env!("CARGO_PKG_VERSION"),
             "server_url": cfg.server_url,
             "ram_mb": cfg.ram_mb,
             "jvm_args": cfg.jvm_args,
@@ -345,6 +545,8 @@ impl LauncherRuntime {
             },
             "game_running": self.game_running(),
             "running_pack": self.running_pack.lock().unwrap().clone(),
+            "game_started_ms": if self.game_running() && started > 0 { json!(started) } else { Value::Null },
+            "playtime_by_slug": playtime_by_slug,
             "detected_lan_port": *self.detected_lan_port.lock().unwrap(),
             "host_room": self.host_room.lock().unwrap().clone(),
             "guest_room": self.guest_room.lock().unwrap().clone(),
@@ -449,9 +651,41 @@ impl LauncherRuntime {
 
     /// Колбэк `on_exit_cb` (зеркало `_on_game_exit`).
     pub fn on_game_exit(self: &Arc<Self>, code: i32) {
+        let slug = self
+            .running_pack
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| p.get("slug"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let started = self.game_started_ms.swap(0, Ordering::SeqCst);
+        let elapsed_secs = if started > 0 {
+            now_ms().saturating_sub(started) / 1000
+        } else {
+            0
+        };
+        if !slug.is_empty() && elapsed_secs > 0 {
+            record_playtime_seconds(&slug, elapsed_secs);
+        }
+        let updated_playtime = if !slug.is_empty() {
+            let stored = load_playtime_map();
+            Some(effective_pack_playtime(&slug, &stored))
+        } else {
+            None
+        };
         self.clear_game();
         self.set_detected_lan_port(None);
-        self.emit("game_state", json!({ "running": false, "exit_code": code }));
+        self.emit(
+            "game_state",
+            json!({
+                "running": false,
+                "exit_code": code,
+                "slug": slug,
+                "playtime_seconds": updated_playtime,
+            }),
+        );
     }
 }
 
@@ -734,6 +968,41 @@ async fn auth_register(
     Ok(Json(res))
 }
 
+#[derive(Deserialize)]
+struct OfflineAuthBody {
+    username: String,
+}
+
+async fn auth_offline(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Json(body): Json<OfflineAuthBody>,
+) -> ApiResult {
+    let name = body.username.trim();
+    if name.len() < 2
+        || name.len() > 24
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(HttpError::new(
+            StatusCode::BAD_REQUEST,
+            "Ник должен быть от 2 до 24 символов: латиница, цифры и _",
+        ));
+    }
+    let uuid = offline_player_uuid(name);
+    let access_token = format!("offline_{}", uuid.replace('-', ""));
+    let user = json!({
+        "id": uuid,
+        "username": name,
+        "uuid": uuid,
+        "provider": "offline",
+    });
+    rt.persist_auth_provider("offline", &access_token, "", "", user.clone());
+    Ok(Json(json!({
+        "provider": "offline",
+        "access_token": access_token,
+        "user": user,
+    })))
+}
+
 async fn auth_logout(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
     rt.shutdown_tunnels().await;
     let prev = rt.cfg_snapshot().auth;
@@ -890,6 +1159,14 @@ async fn auth_me(
                 return Err(HttpError::from(e));
             }
         }
+    }
+
+    if snap.auth.provider == "offline" {
+        let mut user = snap.auth.user.clone();
+        if let Value::Object(ref mut m) = user {
+            m.entry("provider").or_insert_with(|| json!("offline"));
+        }
+        return Ok(Json(json!({ "provider": "offline", "user": user })));
     }
 
     let client = StellariaApiClient::new(&snap.server_url, &bearer);
@@ -1366,6 +1643,7 @@ async fn list_modpacks(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
     let mut packs = rt.api().list_modpacks().await.map_err(HttpError::from)?;
     // Python мутирует элементы списка в цикле — mut + `packs[i]`.
     let instances_root = config::get_instances_dir();
+    let stored_playtime = load_playtime_map();
     for p in packs.iter_mut() {
         let slug = p.get("slug").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let inst = instances_root.join(&slug);
@@ -1383,6 +1661,7 @@ async fn list_modpacks(State(rt): State<Arc<LauncherRuntime>>) -> ApiResult {
         p["local_revision"] = local_rev.clone();
         let remote_rev = p.get("revision").cloned().unwrap_or(Value::Null);
         p["needs_update"] = json!(installed && !local_rev.is_null() && local_rev != remote_rev);
+        p["playtime_seconds"] = json!(effective_pack_playtime(&slug, &stored_playtime));
     }
     Ok(Json(json!({ "modpacks": packs })))
 }
@@ -1531,6 +1810,8 @@ async fn play_modpack(
     let rt_exit = rt.clone();
     let yggdrasil_url = if cfg.auth.provider == "ely" {
         "ely.by".to_string()
+    } else if cfg.auth.provider == "offline" {
+        "offline".to_string()
     } else {
         format!("{}/api/yggdrasil", cfg.server_url.trim_end_matches('/'))
     };
@@ -1653,6 +1934,13 @@ async fn lan_host_start(
     State(rt): State<Arc<LauncherRuntime>>,
     Json(body): Json<HostStartBody>,
 ) -> ApiResult {
+    let auth = rt.cfg_snapshot().auth;
+    if auth.access_token.is_empty() || auth.provider == "offline" {
+        return Err(HttpError::new(
+            StatusCode::UNAUTHORIZED,
+            "Для LAN-релея войдите через Stellaria или Ely.by",
+        ));
+    }
     if body.port < 1 {
         return Err(HttpError::new(StatusCode::BAD_REQUEST, "Некорректный порт"));
     }
@@ -1707,9 +1995,13 @@ async fn lan_join(
     State(rt): State<Arc<LauncherRuntime>>,
     Json(body): Json<JoinRoomBody>,
 ) -> ApiResult {
-    let token = rt.cfg_snapshot().auth.access_token;
-    if token.is_empty() {
-        return Err(HttpError::new(StatusCode::UNAUTHORIZED, "Не авторизован"));
+    let auth = rt.cfg_snapshot().auth;
+    let token = auth.access_token;
+    if token.is_empty() || auth.provider == "offline" {
+        return Err(HttpError::new(
+            StatusCode::UNAUTHORIZED,
+            "Для LAN-релея войдите через Stellaria или Ely.by",
+        ));
     }
     let cfg = rt.cfg_snapshot();
     let name = body.name.clone();
@@ -1954,6 +2246,7 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         // Auth.
         .route("/auth/login", post(auth_login))
         .route("/auth/register", post(auth_register))
+        .route("/auth/offline", post(auth_offline))
         .route("/auth/logout", post(auth_logout))
         .route("/auth/me", get(auth_me))
         .route("/auth/ely/start", post(ely_oauth_start))
@@ -2088,6 +2381,37 @@ mod tests {
         let dir = resolve_ui_dir();
         let steve_path = dir.join("assets").join("steve.png");
         assert!(steve_path.is_file(), "steve.png missing at {}", steve_path.display());
-        assert_eq!(fs::metadata(&steve_path).unwrap().len(), 2546);
+        let bytes = fs::read(&steve_path).unwrap();
+        assert!(bytes.len() > 100 && bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn md5_rfc1321_vectors() {
+        let h_empty = md5_digest(b"");
+        let s_empty: String = h_empty.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(s_empty, "d41d8cd98f00b204e9800998ecf8427e");
+
+        let h_abc = md5_digest(b"abc");
+        let s_abc: String = h_abc.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(s_abc, "900150983cd24fb0d6963f7d28e17f72");
+    }
+
+    #[test]
+    fn offline_uuid_matches_minecraft_standard() {
+        assert_eq!(offline_player_uuid("Notch"), "b50ad385-829d-3141-a216-7e7d7539ba7f");
+    }
+
+    #[test]
+    fn world_stats_playtime_parses_ticks() {
+        let tmp = std::env::temp_dir().join(format!("stellaria_stats_test_{}", std::process::id()));
+        let stats_dir = tmp.join("saves").join("MyWorld").join("stats");
+        fs::create_dir_all(&stats_dir).unwrap();
+        fs::write(
+            stats_dir.join("player.json"),
+            r#"{"stats":{"minecraft:custom":{"minecraft:play_time":36000}}}"#,
+        )
+        .unwrap();
+        assert_eq!(read_world_stats_seconds(&tmp), 1800);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

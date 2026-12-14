@@ -1465,6 +1465,16 @@ textarea {
   border: 1px solid var(--border-subtle);
 }
 
+.segmented-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
 .seg-btn {
   height: 28px;
   border-radius: 6px;

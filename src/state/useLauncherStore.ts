@@ -52,6 +52,7 @@ interface LauncherStoreState {
   elySkinUrl: string | null;
   elyCapeUrl: string | null;
   elySlim: boolean;
+  outerLayerVisible: boolean;
   authModalOpen: boolean;
   authProviderTab: AuthProviderTab;
   authInitialMode: AuthMode;
@@ -101,12 +102,16 @@ interface LauncherStoreState {
   bootstrapApp: () => Promise<void>;
   logout: () => Promise<void>;
   setAuthSuccess: () => Promise<void>;
+  loginOffline: (username: string) => Promise<void>;
   completeStellariaRegistration: (username: string, password: string) => Promise<void>;
   startElyLogin: () => Promise<void>;
   loginElyDirect: (login: string, password: string, totpCode?: string) => Promise<void>;
   openElyBrowser: (target: ElyBrowserTarget) => Promise<void>;
   loadElyTextures: (username: string) => Promise<void>;
   refreshElySkin: () => Promise<void>;
+  setSlimModel: (slim: boolean) => void;
+  setOuterLayerVisible: (visible: boolean) => void;
+  setLocalSkinPreset: (skinUrl: string | null, slim: boolean) => void;
   applyStellariaSkin: (user: UserProfile | null | undefined) => void;
   uploadSkinFile: (file: File, model: string) => Promise<void>;
   deleteSkin: () => Promise<void>;
@@ -186,8 +191,9 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   elySkinUrl: null,
   elyCapeUrl: null,
   elySlim: false,
+  outerLayerVisible: true,
   authModalOpen: false,
-  authProviderTab: "ely",
+  authProviderTab: "offline",
   authInitialMode: "login",
 
   activeView: "lobby",
@@ -258,7 +264,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     set({ authModalOpen: open });
   },
 
-  openAuthModal: (provider = "ely", mode = "login") => {
+  openAuthModal: (provider = "offline", mode = "login") => {
     set({
       authModalOpen: true,
       authProviderTab: provider,
@@ -366,13 +372,16 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     }
 
     let isEly = snap.auth.provider === "ely";
+    let isOffline = snap.auth.provider === "offline";
     try {
       const me = await api<{ provider?: string; user: UserProfile }>("/api/auth/me");
       snap.auth.user = me.user;
       if (me.provider) {
         snap.auth.provider = me.provider;
       }
-      isEly = (me.provider || snap.auth.provider) === "ely";
+      const prov = me.provider || snap.auth.provider;
+      isEly = prov === "ely";
+      isOffline = prov === "offline";
     } catch {
       set({
         snapshot: snap,
@@ -395,7 +404,11 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       authenticated: true,
       elyAuthenticated: isEly,
       bootstrapped: true,
-      serverStatusText: isEly ? "Аккаунт Ely.by" : "Аккаунт Stellaria",
+      serverStatusText: isEly
+        ? "Аккаунт Ely.by"
+        : isOffline
+          ? "Офлайн-профиль"
+          : "Аккаунт Stellaria",
     });
 
     await Promise.all([
@@ -404,8 +417,22 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       get().loadNews(),
       isEly && snap.auth.user?.username
         ? get().loadElyTextures(snap.auth.user.username)
-        : get().applyStellariaSkin(snap.auth.user ?? null),
+        : isOffline
+          ? Promise.resolve()
+          : get().applyStellariaSkin(snap.auth.user ?? null),
     ]);
+  },
+
+  setSlimModel: (slim: boolean) => {
+    set({ elySlim: slim });
+  },
+
+  setOuterLayerVisible: (visible: boolean) => {
+    set({ outerLayerVisible: visible });
+  },
+
+  setLocalSkinPreset: (skinUrl: string | null, slim: boolean) => {
+    set({ elySkinUrl: skinUrl, elySlim: slim });
   },
 
   applyStellariaSkin: (user) => {
@@ -491,6 +518,45 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   setAuthSuccess: async () => {
     set({ authModalOpen: false, elyLoginBusy: false });
     await get().bootstrapApp();
+  },
+
+  loginOffline: async (username: string) => {
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<{ access_token: string; user: UserProfile }>(
+        "/api/auth/offline",
+        {
+          method: "POST",
+          json: { username: username.trim() },
+        }
+      );
+      const prevSnap = get().snapshot;
+      if (prevSnap) {
+        set({
+          snapshot: {
+            ...prevSnap,
+            auth: {
+              provider: "offline",
+              access_token: res.access_token,
+              user: res.user,
+            },
+          },
+          authenticated: true,
+          elyAuthenticated: false,
+          authModalOpen: false,
+          elyLoginBusy: false,
+          elySkinUrl: null,
+          elyCapeUrl: null,
+          elySlim: false,
+          serverStatusText: "Офлайн-профиль",
+        });
+      }
+      await get().bootstrapApp();
+      get().showToast(`Офлайн-профиль: ${res.user.username}`);
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      throw err;
+    }
   },
 
   completeStellariaRegistration: async (username: string, password: string) => {
@@ -651,14 +717,17 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       if (!packs.some((p) => p.id === selId)) {
         selId = packs[0]?.id || "";
       }
+      const prov = get().snapshot?.auth?.provider;
       set({
         modpacks: packs,
         selectedPackId: selId,
         serverStatusText: get().elyAuthenticated
           ? "Аккаунт Ely.by"
-          : get().authenticated
-            ? "Аккаунт Stellaria"
-            : "Вход не выполнен",
+          : prov === "offline" && get().authenticated
+            ? "Офлайн-профиль"
+            : get().authenticated
+              ? "Аккаунт Stellaria"
+              : "Вход не выполнен",
       });
     } catch {
       set({ serverStatusText: "Сервер оффлайн" });
@@ -698,8 +767,8 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   playPack: async (packId, quickJoinAddress = "") => {
     if (!get().authenticated) {
-      get().openAuthModal("ely", "login");
-      get().showToast("Войдите в аккаунт Ely.by или Stellaria для запуска игры");
+      get().openAuthModal("offline", "login");
+      get().showToast("Введите никнейм или войдите в аккаунт для запуска игры");
       return;
     }
     get().selectPack(packId);
@@ -899,9 +968,22 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         },
       });
     } else if (msg.type === "game_state") {
+      const running = !!msg.data.running;
+      const nextPt = { ...(snap.playtime_by_slug || {}) };
+      if (!running && msg.data.slug && typeof msg.data.playtime_seconds === "number") {
+        nextPt[msg.data.slug] = msg.data.playtime_seconds;
+      }
       set({
-        snapshot: { ...snap, game_running: !!msg.data.running },
+        snapshot: {
+          ...snap,
+          game_running: running,
+          game_started_ms: running ? Date.now() : null,
+          playtime_by_slug: nextPt,
+        },
       });
+      if (!running) {
+        void get().loadModpacks();
+      }
     } else if (msg.type === "lan_port_detected") {
       set({
         snapshot: { ...snap, detected_lan_port: msg.data.port },
@@ -917,6 +999,9 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       const isEly =
         isLoggedIn &&
         (authData.provider === "ely" || authData.user?.provider === "ely");
+      const isOffline =
+        isLoggedIn &&
+        (authData.provider === "offline" || authData.user?.provider === "offline");
       set({
         snapshot: { ...snap, auth: authData },
         authenticated: isLoggedIn,
@@ -926,13 +1011,17 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         ...(isEly
           ? { serverStatusText: "Аккаунт Ely.by" }
           : {
-              serverStatusText: isLoggedIn ? "Аккаунт Stellaria" : "Вход не выполнен",
+              serverStatusText: isOffline
+                ? "Офлайн-профиль"
+                : isLoggedIn
+                  ? "Аккаунт Stellaria"
+                  : "Вход не выполнен",
               ...(isLoggedIn ? {} : { lobbyYaw: 0.35, wardrobeYaw: 0.35, pose: "idle" as const }),
             }),
       });
-      if (isLoggedIn && !isEly) {
+      if (isLoggedIn && !isEly && !isOffline) {
         get().applyStellariaSkin(authData.user);
-      } else if (!isLoggedIn) {
+      } else if (!isLoggedIn || isOffline) {
         set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
       }
     } else if (msg.type === "ely_textures") {

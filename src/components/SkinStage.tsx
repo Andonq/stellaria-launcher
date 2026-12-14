@@ -38,7 +38,7 @@ import type { CharacterPose } from "../types/api";
 import { Nametag, nametagSpot } from "./Nametag";
 import { SkinFallback2D } from "./SkinFallback2D";
 
-const DEFAULT_STEVE_URL = "/static/assets/steve.png?v=3";
+const DEFAULT_STEVE_URL = "/static/assets/steve.png?v=4";
 
 function appendCacheBust(url: string | null | undefined): string {
   if (!url) return DEFAULT_STEVE_URL;
@@ -100,6 +100,7 @@ export interface SkinStageProps {
   skinUrl: string | null;
   capeUrl: string | null;
   slim: boolean;
+  outerLayerVisible?: boolean;
   pose: CharacterPose;
   targetYaw?: number;
   paused?: boolean;
@@ -118,6 +119,7 @@ export function SkinStage({
   skinUrl,
   capeUrl,
   slim,
+  outerLayerVisible = true,
   pose,
   targetYaw = 0.35,
   paused = false,
@@ -337,14 +339,18 @@ export function SkinStage({
     engine
       .setSkin(resolvedSkinUrl)
       .then(() => {
-        if (alive) fit();
+        if (!alive) return;
+        engine.setOuterLayerVisible(outerLayerVisible);
+        fit();
       })
       .catch(() => {
         if (!alive || resolvedSkinUrl === DEFAULT_STEVE_URL) return;
         engine
           .setSkin(DEFAULT_STEVE_URL)
           .then(() => {
-            if (alive) fit();
+            if (!alive) return;
+            engine.setOuterLayerVisible(outerLayerVisible);
+            fit();
           })
           .catch(() => {});
       });
@@ -363,7 +369,15 @@ export function SkinStage({
     return () => {
       alive = false;
     };
-  }, [resolvedSkinUrl, resolvedCapeUrl, slim, readyEpoch, fit]);
+  }, [resolvedSkinUrl, resolvedCapeUrl, slim, outerLayerVisible, readyEpoch, fit]);
+
+  // Immediate outer layer visibility toggle without waiting for texture reload
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine || !readyEpoch) return;
+    engine.setOuterLayerVisible(outerLayerVisible);
+    if (pausedRef.current) paintStill(engine);
+  }, [outerLayerVisible, readyEpoch]);
 
   // Animations: HeroIdleAnimation + Millida IDLE_SHOW cycle in idle, or explicit pose
   useEffect(() => {

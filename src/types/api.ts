@@ -48,6 +48,7 @@ export interface GuestRoomState {
 }
 
 export interface LauncherSnapshot {
+  launcher_version?: string;
   server_url: string;
   ram_mb: number;
   jvm_args: string;
@@ -63,7 +64,9 @@ export interface LauncherSnapshot {
   busy: boolean;
   progress: ProgressState;
   game_running: boolean;
-  running_pack?: string | null;
+  running_pack?: string | ModpackSummary | null;
+  game_started_ms?: number | null;
+  playtime_by_slug?: Record<string, number>;
   detected_lan_port?: number | null;
   host_room?: HostRoomState | null;
   guest_room?: GuestRoomState | null;
@@ -87,6 +90,7 @@ export interface ModpackSummary {
   total_size: number;
   installed: boolean;
   needs_update: boolean;
+  playtime_seconds?: number;
 }
 
 export interface ModpackFileEntry {
@@ -133,7 +137,7 @@ export interface NewsItem {
   created_at?: string;
 }
 
-export type AuthProviderTab = "ely" | "stellaria";
+export type AuthProviderTab = "offline" | "ely" | "stellaria";
 export type ElyBrowserTarget = "register" | "forgot" | "skins" | "profile";
 
 export interface ElyDirectLoginResponse {
@@ -153,7 +157,7 @@ export type LauncherSseEvent =
   | { type: "snapshot"; data: LauncherSnapshot }
   | { type: "progress"; data: ProgressState }
   | { type: "log"; data: { line: string } }
-  | { type: "game_state"; data: { running: boolean } }
+  | { type: "game_state"; data: { running: boolean; slug?: string; playtime_seconds?: number } }
   | { type: "lan_port_detected"; data: { port: number } }
   | { type: "lan_state"; data: Partial<LauncherSnapshot> }
   | { type: "auth"; data: AuthSession }

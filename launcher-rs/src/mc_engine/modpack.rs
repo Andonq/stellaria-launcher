@@ -935,7 +935,7 @@ pub struct LaunchCommandOpts {
     pub instance_dir: PathBuf,
     pub mc_version: String,
     pub java_path: PathBuf,
-    pub authlib_jar: PathBuf,
+    pub authlib_jar: Option<PathBuf>,
     pub server_url: String,
     pub yggdrasil_url: String,
     pub username: String,
@@ -949,17 +949,19 @@ pub struct LaunchCommandOpts {
 /// Собрать полную команду запуска (зеркало `build_launch_command`).
 pub fn build_launch_command(opts: &LaunchCommandOpts) -> Result<Vec<String>> {
     let ram = opts.ram_mb.max(1024);
-    let ygg_url = if opts.yggdrasil_url.trim().is_empty() {
-        format!("{}/api/yggdrasil", opts.server_url.trim_end_matches('/'))
-    } else {
-        opts.yggdrasil_url.trim().trim_end_matches('/').to_string()
-    };
     let mut jvm_args = vec![
         format!("-Xmx{ram}M"),
         "-Xms512M".to_string(),
-        format!("-javaagent:{}={}", opts.authlib_jar.to_string_lossy(), ygg_url),
-        "-Dauthlibinjector.side=client".to_string(),
     ];
+    if let Some(authlib_jar) = &opts.authlib_jar {
+        let ygg_url = if opts.yggdrasil_url.trim().is_empty() {
+            format!("{}/api/yggdrasil", opts.server_url.trim_end_matches('/'))
+        } else {
+            opts.yggdrasil_url.trim().trim_end_matches('/').to_string()
+        };
+        jvm_args.push(format!("-javaagent:{}={}", authlib_jar.to_string_lossy(), ygg_url));
+        jvm_args.push("-Dauthlibinjector.side=client".to_string());
+    }
     if !opts.extra_jvm_args.trim().is_empty() {
         jvm_args.extend(shlex_split(opts.extra_jvm_args.trim()));
     }
@@ -971,7 +973,7 @@ pub fn build_launch_command(opts: &LaunchCommandOpts) -> Result<Vec<String>> {
         executable_path: Some(opts.java_path.clone()),
         jvm_arguments: jvm_args,
         launcher_name: Some("Stellaria".to_string()),
-        launcher_version: Some("1.0.0".to_string()),
+        launcher_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         ..Default::default()
     };
 
@@ -1225,7 +1227,12 @@ pub async fn launch_modpack(
     .await
     .map_err(|e| Error::msg(format!("spawn_blocking: {e}")))??;
 
-    let authlib_jar = ensure_authlib_injector(progress.clone()).await?;
+    let offline_mode = opts.yggdrasil_url.trim().eq_ignore_ascii_case("offline");
+    let authlib_jar = if offline_mode {
+        None
+    } else {
+        Some(ensure_authlib_injector(progress.clone()).await?)
+    };
 
     // LAN-мод (блокирующий Modrinth-запрос).
     let dir_lan = instance_dir.clone();

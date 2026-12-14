@@ -9,7 +9,7 @@ import {
   IconStop,
 } from "../components/Icons";
 import { SkinStage } from "../components/SkinStage";
-import { fmtBytes, fmtShortDate } from "../lib/api";
+import { fmtBytes, fmtPlaytime, fmtShortDate } from "../lib/api";
 import {
   getSelectedPackFromState,
   HOME_POSE_LABELS,
@@ -163,6 +163,9 @@ export function LobbyScreen(): React.ReactElement | null {
   const progressPct = Number(snapshot?.progress?.percent || 0);
   const progressMsg = snapshot?.progress?.message || "";
   const isInstalling = !!progressMsg && progressPct > 0 && progressPct < 100;
+  const playtimeSeconds = pack
+    ? Number(snapshot?.playtime_by_slug?.[pack.slug] || 0)
+    : 0;
 
   const packName = pack ? pack.name : "All of Create Aeronautics";
   const packVersion = pack ? pack.mc_version : "1.21.1";
@@ -260,7 +263,7 @@ export function LobbyScreen(): React.ReactElement | null {
             <span>·</span>
             <span>{packLoader}</span>
             <span>·</span>
-            <span>32 ч в игре</span>
+            <span>{fmtPlaytime(playtimeSeconds)} в игре</span>
             <span>·</span>
             <span id="dock-status-line" className="hero-meta-status">
               <span className={`status-dot ${statusTone === "amber" ? "amber" : ""}`} />
@@ -475,7 +478,7 @@ export function LobbyScreen(): React.ReactElement | null {
               pose={pose}
               targetYaw={lobbyYaw}
               paused={pauseLobbyStage}
-              nick={user?.username || "Zloy_Divan"}
+              nick={user?.username || "Steve"}
               variant="lobby"
               customFrame={HOME_SKIN_FRAME}
               showNametag={false}

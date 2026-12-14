@@ -87,3 +87,13 @@ export function newsTagClass(tag: string | undefined | null): string {
   if (t.includes("ИНФ")) return "tag-info";
   return "";
 }
+
+export function fmtPlaytime(seconds: number | undefined | null): string {
+  if (!seconds || seconds <= 0) return "0 мин";
+  const totalMin = Math.floor(seconds / 60);
+  if (totalMin < 1) return "< 1 мин";
+  if (totalMin < 60) return `${totalMin} мин`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h} ч ${m} мин` : `${h} ч`;
+}
