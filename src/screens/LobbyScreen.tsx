@@ -1,147 +1,217 @@
 import { useEffect, useRef, useState } from "react";
-import { PixelHeadCanvas, PxIcon } from "../components/PxIcon";
-import { SkinStage } from "../components/SkinStage";
-import { fmtBytes, fmtShortDate, newsTagClass } from "../lib/api";
 import {
-  POSE_LABELS,
+  IconArrowRight,
+  IconChevronLeft,
+  IconChevronRight,
+  IconFolder,
+  IconPlay,
+  IconSettings,
+  IconStop,
+} from "../components/Icons";
+import { SkinStage } from "../components/SkinStage";
+import { fmtBytes, fmtShortDate } from "../lib/api";
+import {
   getSelectedPackFromState,
+  HOME_POSE_LABELS,
   useLauncherStore,
 } from "../state/useLauncherStore";
+import type { NewsItem } from "../types/api";
 
-export function LobbyScreen(): React.ReactElement {
+const HOME_SKIN_FRAME = { fillY: 0.78, offsetY: 0.0 };
+
+interface DisplayNewsItem extends NewsItem {
+  shortDate?: string;
+}
+
+const FALLBACK_NEWS: DisplayNewsItem[] = [
+  {
+    id: 101,
+    tag: "ОБНОВЛЕНИЕ",
+    title: "Глобальное обновление 1.21.4: новые механики и оптимизация",
+    body: "В обновлении 1.21.4 добавлены новые игровые механики, улучшенная генерация миров и оптимизация производительности клиента.",
+    shortDate: "14 дек",
+  },
+  {
+    id: 102,
+    tag: "ИВЕНТ",
+    title: "Старт Зимнего Сезона Stellaria: квесты и новые награды",
+    body: "Участвуйте в сезонных заданиях вместе с друзьями и открывайте новые награды в профиле.",
+    shortDate: "08 дек",
+  },
+  {
+    id: 103,
+    tag: "СБОРКИ",
+    title: "Новые сборки модов в каталоге: популярные паки",
+    body: "В каталоге появились свежие технологические, приключенческие и оптимизированные сборки для версий 1.20.1 и 1.21.1.",
+    shortDate: "03 дек",
+  },
+  {
+    id: 104,
+    tag: "КОНКУРС",
+    title: "Турнир PvP 2x2 · Призовой фонд и регистрация",
+    body: "Соберите команду из двух игроков и подайте заявку на участие в турнире Stellaria.",
+    shortDate: "29 ноя",
+  },
+];
+
+function HeroAirshipArtwork(): React.ReactElement {
+  return (
+    <svg viewBox="0 0 520 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="ha-sky" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#12141a" />
+          <stop offset="55%" stopColor="#1b1c22" />
+          <stop offset="100%" stopColor="#26201b" />
+        </linearGradient>
+      </defs>
+      <rect width="520" height="220" fill="url(#ha-sky)" />
+      {/* Subtle clouds */}
+      <rect x="60" y="168" width="140" height="18" fill="#181920" opacity="0.7" />
+      <rect x="330" y="156" width="160" height="22" fill="#1a1a21" opacity="0.65" />
+      {/* Voxel airship balloon */}
+      <rect x="196" y="22" width="188" height="72" rx="4" fill="#3a3d46" />
+      <rect x="212" y="14" width="156" height="14" fill="#474b56" />
+      <rect x="212" y="88" width="156" height="14" fill="#2b2d35" />
+      <rect x="184" y="34" width="16" height="48" fill="#32353e" />
+      <rect x="380" y="34" width="16" height="48" fill="#32353e" />
+      {/* Balloon ribs */}
+      <rect x="242" y="18" width="6" height="78" fill="#22242b" />
+      <rect x="288" y="16" width="6" height="82" fill="#22242b" />
+      <rect x="334" y="18" width="6" height="78" fill="#22242b" />
+      {/* Rigging */}
+      <line x1="226" y1="100" x2="246" y2="138" stroke="#52525b" strokeWidth="2" />
+      <line x1="290" y1="100" x2="290" y2="138" stroke="#52525b" strokeWidth="2" />
+      <line x1="354" y1="100" x2="334" y2="138" stroke="#52525b" strokeWidth="2" />
+      {/* Wooden ship hull */}
+      <rect x="220" y="138" width="144" height="32" fill="#5e412c" />
+      <rect x="202" y="132" width="26" height="14" fill="#735036" />
+      <rect x="358" y="128" width="30" height="24" fill="#4b3321" />
+      <rect x="234" y="166" width="114" height="12" fill="#3c281a" />
+      {/* Warm brass portholes / gears */}
+      <rect x="252" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
+      <rect x="284" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
+      <rect x="316" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
+      <circle cx="372" cy="140" r="7" stroke="#9f7443" strokeWidth="2.5" fill="none" />
+    </svg>
+  );
+}
+
+export function LobbyScreen(): React.ReactElement | null {
+  const activeView = useLauncherStore((s) => s.activeView);
+  const backendReachable = useLauncherStore((s) => s.backendReachable);
   const authenticated = useLauncherStore((s) => s.authenticated);
-  const elyAuthenticated = useLauncherStore((s) => s.elyAuthenticated);
-  const elyLoginBusy = useLauncherStore((s) => s.elyLoginBusy);
   const elySkinUrl = useLauncherStore((s) => s.elySkinUrl);
   const elyCapeUrl = useLauncherStore((s) => s.elyCapeUrl);
   const elySlim = useLauncherStore((s) => s.elySlim);
-  const activeView = useLauncherStore((s) => s.activeView);
-  const activeTileId = useLauncherStore((s) => s.activeTileId);
   const consoleOpen = useLauncherStore((s) => s.consoleOpen);
   const newsModalItem = useLauncherStore((s) => s.newsModalItem);
   const snapshot = useLauncherStore((s) => s.snapshot);
   const modpacks = useLauncherStore((s) => s.modpacks);
   const selectedPackId = useLauncherStore((s) => s.selectedPackId);
-  const rooms = useLauncherStore((s) => s.rooms);
   const news = useLauncherStore((s) => s.news);
-  const skinSeen = useLauncherStore((s) => s.skinSeen);
-  const serverStatusText = useLauncherStore((s) => s.serverStatusText);
   const pose = useLauncherStore((s) => s.pose);
   const lobbyYaw = useLauncherStore((s) => s.lobbyYaw);
 
   const setActiveView = useLauncherStore((s) => s.setActiveView);
   const setModpacksMode = useLauncherStore((s) => s.setModpacksMode);
-  const openAuthModal = useLauncherStore((s) => s.openAuthModal);
-  const refreshElySkin = useLauncherStore((s) => s.refreshElySkin);
   const markSkinSeen = useLauncherStore((s) => s.markSkinSeen);
+  const openAuthModal = useLauncherStore((s) => s.openAuthModal);
   const loadModpacks = useLauncherStore((s) => s.loadModpacks);
-  const inspectModpack = useLauncherStore((s) => s.inspectModpack);
   const loadRooms = useLauncherStore((s) => s.loadRooms);
-  const loadNews = useLauncherStore((s) => s.loadNews);
   const refreshSystemInfo = useLauncherStore((s) => s.refreshSystemInfo);
   const openNewsModal = useLauncherStore((s) => s.openNewsModal);
-  const setConsoleOpen = useLauncherStore((s) => s.setConsoleOpen);
   const selectPack = useLauncherStore((s) => s.selectPack);
   const playPack = useLauncherStore((s) => s.playPack);
-  const syncPack = useLauncherStore((s) => s.syncPack);
   const stopGame = useLauncherStore((s) => s.stopGame);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
+  const openDataDir = useLauncherStore((s) => s.openDataDir);
   const startHosting = useLauncherStore((s) => s.startHosting);
-  const logout = useLauncherStore((s) => s.logout);
-  const cyclePose = useLauncherStore((s) => s.cyclePose);
+  const stepPose = useLauncherStore((s) => s.stepPose);
   const setPose = useLauncherStore((s) => s.setPose);
   const showToast = useLauncherStore((s) => s.showToast);
 
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [popoverOpen, setPopoverOpen] = useState(false);
-
-  const accWrapRef = useRef<HTMLDivElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const dockPackIconRef = useRef<HTMLDivElement | null>(null);
-  const dockChangeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [packMenuOpen, setPackMenuOpen] = useState(false);
+  const packMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
-      const target = e.target as Node | null;
       if (
-        popoverOpen &&
-        popoverRef.current &&
-        !popoverRef.current.contains(target) &&
-        !dockPackIconRef.current?.contains(target) &&
-        !dockChangeBtnRef.current?.contains(target)
+        packMenuOpen &&
+        packMenuRef.current &&
+        !packMenuRef.current.contains(e.target as Node)
       ) {
-        setPopoverOpen(false);
-      }
-      if (accountMenuOpen && accWrapRef.current && !accWrapRef.current.contains(target)) {
-        setAccountMenuOpen(false);
+        setPackMenuOpen(false);
       }
     };
     document.addEventListener("click", onDocClick);
     return () => document.removeEventListener("click", onDocClick);
-  }, [popoverOpen, accountMenuOpen]);
+  }, [packMenuOpen]);
+
+  if (activeView !== "lobby") {
+    return null;
+  }
 
   const pack = getSelectedPackFromState({ modpacks, selectedPackId });
   const baseUrl = (snapshot?.server_url || "").replace(/\/$/, "");
   const user = snapshot?.auth?.user;
-  // Единые поля скина: elySkinUrl/elyCapeUrl/elySlim заполняются и скином из
-  // Ely.by, и скином, загруженным на сервер Stellaria (applyStellariaSkin).
-  // null => персонаж Steve. Гейт по elyAuthenticated ломал скин у Stellaria.
-  const stageSkinUrl = elySkinUrl;
-  const stageCapeUrl = elyCapeUrl;
-  const stageSlim = elySlim;
   const running = !!snapshot?.game_running;
-
-  const packIconUrl = pack?.icon_url
-    ? `${baseUrl}${pack.icon_url}?t=${encodeURIComponent(pack.updated_at || String(pack.revision))}`
-    : "/static/assets/pack_default.png";
-
   const detPort = snapshot?.detected_lan_port;
   const hostRoom = snapshot?.host_room;
   const guestRoom = snapshot?.guest_room;
   const showDetected = !!detPort && !hostRoom;
-  const hasLanAlert = showDetected || rooms.length > 0;
-  const showLanRing = hasLanAlert || !!hostRoom || !!guestRoom;
 
   const progressPct = Number(snapshot?.progress?.percent || 0);
   const progressMsg = snapshot?.progress?.message || "";
   const isInstalling = !!progressMsg && progressPct > 0 && progressPct < 100;
 
-  let dockStatusLine = "Откройте /admin для загрузки сборок";
-  let hudUpdateText = "Сборок на сервере пока нет";
-  let playSubLabel = "Авто-Java";
-  let playMiniWidth = "70%";
+  const packName = pack ? pack.name : "All of Create Aeronautics";
+  const packVersion = pack ? pack.mc_version : "1.21.1";
+  const packLoader = pack ? pack.loader : "NeoForge";
+  const packIconUrl = pack?.icon_url
+    ? `${baseUrl}${pack.icon_url}?t=${encodeURIComponent(pack.updated_at || String(pack.revision))}`
+    : null;
 
+  let statusText = "Готова к запуску";
+  let statusTone: "ok" | "amber" = "ok";
   if (running) {
-    dockStatusLine = "● Minecraft запущен";
-    hudUpdateText = "Игра запущена · Логи активны";
-    playSubLabel = "Остановить";
-    playMiniWidth = "100%";
+    statusText = "Игра запущена";
   } else if (isInstalling) {
-    dockStatusLine = progressMsg;
-    hudUpdateText = `${progressMsg} (${progressPct}%)`;
-    playSubLabel = pack ? fmtBytes(pack.total_size) : `${progressPct}%`;
-    playMiniWidth = `${progressPct}%`;
-  } else if (pack) {
-    if (pack.needs_update) {
-      dockStatusLine = "⬇ Доступно обновление сборки";
-      hudUpdateText = `Доступно обновление rev.${pack.revision}`;
-    } else if (pack.installed) {
-      dockStatusLine = "✓ Сборка готова к запуску";
-      hudUpdateText = `Сборка актуальна · rev.${pack.revision}`;
-    } else {
-      dockStatusLine = "⬇ Скачается автоматически при старте";
-      hudUpdateText = `Готова к установке (${fmtBytes(pack.total_size)})`;
-    }
-    playSubLabel = pack.installed ? pack.mc_version : fmtBytes(pack.total_size);
-    playMiniWidth = pack.installed ? "100%" : "35%";
+    statusText = `${progressMsg} (${progressPct}%)`;
+    statusTone = "amber";
+  } else if (pack?.needs_update) {
+    statusText = "Доступно обновление";
+    statusTone = "amber";
+  } else if (pack && !pack.installed) {
+    statusText = "Установится при запуске";
+    statusTone = "amber";
   }
 
-  const openModpacks = async (mode: "library" | "mods") => {
-    setModpacksMode(mode);
-    setActiveView("modpacks", mode === "mods" ? "tile-catalog-mods" : "tile-modpacks");
-    await loadModpacks();
-    const cur = getSelectedPackFromState(useLauncherStore.getState());
-    if (cur) void inspectModpack(cur.id);
+  const handlePlay = () => {
+    if (running) {
+      void stopGame();
+      return;
+    }
+    if (pack) {
+      void playPack(pack.id);
+      return;
+    }
+    if (backendReachable && !authenticated) {
+      openAuthModal("ely", "login");
+      return;
+    }
+    showToast("Выберите или загрузите сборку для запуска");
+  };
+
+  const handleOpenFolder = () => {
+    if (!backendReachable) {
+      showToast("Папка сборки доступна при запущенном клиенте");
+      return;
+    }
+    if (pack) {
+      void openPackFolder(pack.slug);
+    } else {
+      void openDataDir();
+    }
   };
 
   const openWardrobe = () => {
@@ -151,775 +221,310 @@ export function LobbyScreen(): React.ReactElement {
 
   const openLan = async () => {
     setActiveView("lan", "tile-lan");
-    await loadRooms();
+    if (backendReachable) await loadRooms();
   };
 
   const openSettings = async () => {
-    setAccountMenuOpen(false);
-    setActiveView("settings");
-    await refreshSystemInfo();
+    setActiveView("settings", "");
+    if (backendReachable) await refreshSystemInfo();
   };
 
-  const sourceTagText =
-    pack?.source_type === "modrinth"
-      ? "👑 Modrinth"
-      : pack?.source_type === "curseforge"
-        ? "👑 CurseForge"
-        : "👑 Stellaria";
-
-  const copyGuestAddress = () => {
-    const addr = guestRoom?.address;
-    if (!addr) return;
-    void navigator.clipboard.writeText(addr);
-    showToast(`Скопировано: ${addr}`);
+  const openAllPacks = async () => {
+    setPackMenuOpen(false);
+    setModpacksMode("library");
+    setActiveView("modpacks", "tile-modpacks");
+    if (backendReachable) await loadModpacks();
   };
 
-  const pauseLobbyStage =
-    activeView !== "lobby" || consoleOpen || !!newsModalItem || running;
+  const displayNews: DisplayNewsItem[] = news.length
+    ? news.map((item) => ({
+        ...item,
+        shortDate: fmtShortDate(item.created_at) || "—",
+      }))
+    : FALLBACK_NEWS;
+
+  const animLabel = HOME_POSE_LABELS[pose] ?? "Стойка";
+  const pauseLobbyStage = consoleOpen || !!newsModalItem || running;
 
   return (
-    <div id="launcher-shell" className="lobby-shell">
-      <main id="view-lobby" className="lobby-stage">
-        {/* Left Layered HubTiles */}
-        <nav className="lobby-left nav-stack" aria-label="Разделы">
-          <button
-            id="tile-modpacks"
-            className={`ht ht-packs feature-tile ${activeTileId === "tile-modpacks" ? "active" : ""}`}
-            type="button"
-            onClick={() => void openModpacks("library")}
-          >
-            <span className="ht-frame">
-              <span className="ht-plate">
-                <span className="ht-edge-t" />
-                <span className="ht-rays" />
-              </span>
+    <section id="view-lobby" className="home-grid">
+      {/* Row 1: Full-Width Hero Active Modpack Card */}
+      <div className="hero-card">
+        <div className="hero-card-content">
+          <div className="hero-eyebrow">СЕГОДНЯ ИГРАЕМ</div>
+          <h1 id="dock-pack-name" className="hero-title">
+            {packName}
+          </h1>
+          <div id="dock-pack-meta" className="hero-meta">
+            <span>{packVersion}</span>
+            <span>·</span>
+            <span>{packLoader}</span>
+            <span>·</span>
+            <span>32 ч в игре</span>
+            <span>·</span>
+            <span id="dock-status-line" className="hero-meta-status">
+              <span className={`status-dot ${statusTone === "amber" ? "amber" : ""}`} />
+              <span>{statusText}</span>
             </span>
-            <span className="ht-artbox">
-              <img className="ht-art" src="/static/assets/tile_packs.png" alt="" />
-            </span>
-            <span className="ht-band">
-              <b className="ht-title">Сборки</b>
-              <span id="tile-packs-sub" className="ht-sub">
-                {pack ? `${pack.name} · v${pack.revision}` : "Добавьте сборку"}
-              </span>
-            </span>
-          </button>
+          </div>
 
-          <button
-            id="tile-skin"
-            className={`ht ht-wardrobe feature-tile ${!skinSeen ? "is-hot" : ""} ${activeTileId === "tile-skin" ? "active" : ""}`}
-            type="button"
-            onClick={() => void openWardrobe()}
-          >
-            <span
-              id="tile-skin-badge"
-              className={skinSeen ? "ht-gift hidden" : "ht-gift"}
-              aria-hidden="true"
-            >
-              !
-            </span>
-            <span className="ht-frame">
-              <span className="ht-plate">
-                <span className="ht-edge-t" />
-                <span className="ht-rays" />
-              </span>
-            </span>
-            <span className="ht-artbox">
-              <img className="ht-art" src="/static/assets/tile_skin.png" alt="" />
-            </span>
-            <span className="ht-band">
-              <b className="ht-title">Мой скин</b>
-              <span className="ht-sub">
-                {!authenticated
-                  ? "Войти через Ely.by"
-                  : elyAuthenticated
-                    ? "Скин из Ely.by"
-                    : elySkinUrl
-                      ? "Скин загружен"
-                      : "Скин не выбран"}
-              </span>
-            </span>
-          </button>
-
-          <button
-            id="tile-lan"
-            className={`ht ht-lan feature-tile ${activeTileId === "tile-lan" ? "active" : ""}`}
-            type="button"
-            onClick={() => void openLan()}
-          >
-            <span
-              id="tile-lan-badge"
-              className={hasLanAlert ? "ht-gift" : "ht-gift hidden"}
-              aria-hidden="true"
-            >
-              !
-            </span>
-            <span
-              id="tile-lan-ring"
-              className={showLanRing ? "px-run-ring ht-run" : "px-run-ring ht-run hidden"}
-              aria-hidden="true"
-            />
-            <span className="ht-ribbon">Без VPN</span>
-            <span className="ht-frame">
-              <span className="ht-plate">
-                <span className="ht-edge-t" />
-                <span className="ht-rays" />
-              </span>
-            </span>
-            <span className="ht-artbox">
-              <img className="ht-art" src="/static/assets/tile_friends.png" alt="" />
-            </span>
-            <span className="ht-band">
-              <b className="ht-title">С друзьями</b>
-              <span id="tile-lan-sub" className="ht-sub">
-                {rooms.length ? `Онлайн миров: ${rooms.length}` : "Локальные миры"}
-              </span>
-            </span>
-          </button>
-
-          <button
-            id="tile-catalog-mods"
-            className={`ht ht-catalog feature-tile ${activeTileId === "tile-catalog-mods" ? "active" : ""}`}
-            type="button"
-            onClick={() => void openModpacks("mods")}
-          >
-            <span id="tile-mods-pill" className="ht-ribbon">
-              {pack ? `✦ ${pack.file_count || 0} файлов` : "✦ Состав"}
-            </span>
-            <span className="ht-frame">
-              <span className="ht-plate">
-                <span className="ht-edge-t" />
-                <span className="ht-rays" />
-              </span>
-            </span>
-            <span className="ht-artbox">
-              <img className="ht-art" src="/static/assets/tile_mods.png" alt="" />
-            </span>
-            <span className="ht-band">
-              <b className="ht-title">Моды</b>
-              <span className="ht-sub-row">
-                <span id="tile-mods-sub" className="ht-sub">
-                  {pack ? pack.loader : "Состав сборки"}
-                </span>
-                <b id="tile-mods-count" className="ht-count">
-                  {pack ? String(pack.file_count || 0) : "0"}
-                </b>
-              </span>
-            </span>
-          </button>
-        </nav>
-
-        {/* Top-Right HUD Bar */}
-        <div className="lobby-hud-top topbar is-lobby">
-          <div className="lb-btns">
+          <div className="hero-actions" ref={packMenuRef}>
             <button
-              id="hud-online-btn"
-              className="lb-btn lb-friends"
+              id="main-play-btn"
               type="button"
-              title="Миры друзей в сети"
-              onClick={() => void openLan()}
+              className={running ? "btn-primary is-running" : "btn-primary"}
+              onClick={handlePlay}
             >
-              <div
-                id="hud-heads-wrap"
-                className={rooms.length === 0 ? "lb-heads off" : "lb-heads"}
-              >
-                <PixelHeadCanvas
-                  id="hud-head-steve"
-                  className="lb-head"
-                  width={8}
-                  height={8}
-                  skinUrl={null}
-                  fallbackType="steve"
-                />
-                <PixelHeadCanvas
-                  id="hud-head-alex"
-                  className="lb-head"
-                  width={8}
-                  height={8}
-                  skinUrl={null}
-                  fallbackType="alex"
-                />
-              </div>
-              <span className="lb-txt">
-                <b id="hud-rooms-count">{rooms.length}</b>
-                <i>в сети</i>
-              </span>
+              {running ? <IconStop size={13} /> : <IconPlay size={13} />}
+              <span id="main-play-label">{running ? "Остановить" : "Играть"}</span>
             </button>
 
-            {!authenticated ? (
+            <div className="popover-anchor">
               <button
-                id="hud-ely-login-btn"
-                className="lb-btn lb-play"
-                style={{
-                  minHeight: "42px",
-                  padding: "0 14px",
-                  fontSize: "12px",
-                  borderRadius: "10px",
-                }}
+                id="dock-change-pack-btn"
                 type="button"
-                disabled={elyLoginBusy}
-                onClick={() => openAuthModal("ely", "login")}
+                className="btn-secondary"
+                onClick={() => setPackMenuOpen((o) => !o)}
               >
-                <span className="lb-play-shine" />
-                <span className="lb-play-label">
-                  {elyLoginBusy ? "Ожидание..." : "Войти / Ely.by"}
-                </span>
+                Сменить сборку
               </button>
-            ) : null}
 
-            <div className="account-dropdown-wrap" ref={accWrapRef}>
-              <button
-                id="hud-user-card"
-                className="lb-btn lb-acc"
-                type="button"
-                title={authenticated ? "Профиль игрока" : "Аккаунт и вход"}
-                onClick={() => setAccountMenuOpen((o) => !o)}
-              >
-                <div className="ava">
-                  <PixelHeadCanvas
-                    id="sidebar-face"
-                    className="face-avatar"
-                    width={8}
-                    height={8}
-                    skinUrl={stageSkinUrl}
-                    fallbackType="steve"
-                  />
-                </div>
-                <div className="lb-acc-txt">
-                  <div className="acc-nick-row">
-                    <b id="sidebar-username" className="acc-nick">
-                      {authenticated && user?.username ? user.username : "Steve"}
-                    </b>
-                    <span
-                      id="hud-skin-count"
-                      className="acc-streak"
-                      title="Сборки Stellaria"
+              {packMenuOpen ? (
+                <div id="dock-pack-popover" className="menu-popover under-left">
+                  <div className="menu-popover-head">
+                    <span>Выбор сборки</span>
+                    <button
+                      id="dock-open-library-btn"
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => void openAllPacks()}
                     >
-                      <PxIcon name="flame" size={11} />
-                      <span id="user-pack-count">{Math.max(1, modpacks.length)}</span>
-                    </span>
+                      Все сборки
+                    </button>
                   </div>
-                  <i id="server-status-text">{serverStatusText}</i>
-                </div>
-                <PxIcon name="chev-d" size={12} className="acc-chev" />
-              </button>
-
-              <div
-                id="account-menu"
-                className={accountMenuOpen ? "acc-menu px-box-sm" : "acc-menu px-box-sm hidden"}
-              >
-                {!authenticated ? (
-                  <>
-                    <button
-                      id="menu-ely-login-btn"
-                      className="account-menu-item"
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        openAuthModal("ely", "login");
-                      }}
-                    >
-                      <PxIcon name="sparkles" size={14} /> Войти в Ely.by
-                    </button>
-                    <button
-                      id="menu-ely-register-btn"
-                      className="account-menu-item"
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        openAuthModal("ely", "register");
-                      }}
-                    >
-                      <PxIcon name="rocket" size={14} /> Регистрация в Ely.by
-                    </button>
-                    <button
-                      id="menu-local-auth-btn"
-                      className="account-menu-item"
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        openAuthModal("stellaria", "login");
-                      }}
-                    >
-                      <PxIcon name="users" size={14} /> Аккаунт Stellaria
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      id="menu-open-skin-btn"
-                      className="account-menu-item"
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        openWardrobe();
-                      }}
-                    >
-                      <PxIcon name="sparkles" size={14} /> Персонаж и скин
-                    </button>
-                    {elyAuthenticated ? (
-                      <button
-                        id="menu-refresh-ely-skin-btn"
-                        className="account-menu-item"
-                        type="button"
-                        onClick={() => {
-                          setAccountMenuOpen(false);
-                          void refreshElySkin();
-                        }}
-                      >
-                        <PxIcon name="download" size={14} /> Обновить скин с Ely.by
-                      </button>
-                    ) : null}
-                  </>
-                )}
-                <button
-                  id="menu-open-settings-btn"
-                  className="account-menu-item"
-                  type="button"
-                  onClick={() => void openSettings()}
-                >
-                  <PxIcon name="gear" size={14} /> Память RAM и Java
-                </button>
-                {authenticated ? (
-                  <button
-                    id="logout-btn"
-                    className="account-menu-item danger"
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      void logout();
-                    }}
-                  >
-                    <PxIcon name="x" size={14} /> Выйти из аккаунта
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            <button
-              id="toggle-console-btn"
-              className="lb-btn lb-probe is-live"
-              type="button"
-              title="Телеметрия и консоль Minecraft"
-              onClick={() => setConsoleOpen(true)}
-            >
-              <PxIcon name="probe" size={24} />
-              <span
-                id="running-dot"
-                className={running ? "live-dot" : "live-dot hidden"}
-              />
-            </button>
-
-            <button
-              id="open-settings-btn"
-              className="lb-btn lb-gear"
-              type="button"
-              title="Настройки"
-              onClick={() => void openSettings()}
-            >
-              <PxIcon name="gear" size={22} />
-            </button>
-          </div>
-        </div>
-
-        {/* Live LAN / Tunnel Pill */}
-        <div
-          id="lan-live-pill"
-          className={!showDetected && !guestRoom ? "lan-live-pill px-box-sm hidden" : "lan-live-pill px-box-sm"}
-        >
-          <div
-            id="lan-live-detected"
-            className={showDetected ? "lan-live-row" : "lan-live-row hidden"}
-          >
-            <span>
-              Обнаружен мир на порту <strong id="detected-port-value">{detPort ?? ""}</strong>
-            </span>
-            <button
-              id="quick-share-lan-btn"
-              className="mc-btn mc-btn-emerald btn-xs"
-              type="button"
-              onClick={() => {
-                if (detPort) {
-                  void startHosting({
-                    name: `Мир ${user?.username || "Игрока"}`,
-                    port: detPort,
-                    packId: pack?.id || "",
-                  });
-                }
-              }}
-            >
-              Открыть друзьям
-            </button>
-          </div>
-          <div
-            id="lan-live-guest"
-            className={guestRoom ? "lan-live-row" : "lan-live-row hidden"}
-          >
-            <span>
-              Туннель: <code id="live-guest-addr">{guestRoom?.address || ""}</code>
-            </span>
-            <button
-              id="copy-live-addr-btn"
-              className="mc-btn mc-btn-dark btn-xs"
-              type="button"
-              onClick={copyGuestAddress}
-            >
-              Копировать
-            </button>
-            <button
-              id="quick-launch-room-btn"
-              className="mc-btn mc-btn-crimson btn-xs"
-              type="button"
-              onClick={() => {
-                const pid = guestRoom?.modpack_id || pack?.id;
-                if (!pid) {
-                  showToast("Нет доступной сборки для запуска");
-                  return;
-                }
-                void playPack(pid, guestRoom?.address || "");
-              }}
-            >
-              Войти в игру
-            </button>
-          </div>
-        </div>
-
-        {/* Center Full-Body 3D Steve Stage (Millida mine3d) */}
-        <div className="lobby-char-stage">
-          <SkinStage
-            canvasId="skin-3d-canvas"
-            canvasClassName="skin-3d-canvas"
-            hostClassName="lobby-skin-host"
-            skinUrl={stageSkinUrl}
-            capeUrl={stageCapeUrl}
-            slim={stageSlim}
-            pose={pose}
-            targetYaw={lobbyYaw}
-            paused={pauseLobbyStage}
-            nick={user?.username || "Steve"}
-            variant="lobby"
-            onBodyClick={() => openWardrobe()}
-            onPoseChange={setPose}
-          />
-        </div>
-
-        {/* Right Cosmic News & Changelog Card (.lobby-right-card wraps .lrec-card!) */}
-        <aside id="lobby-news-card" className="lobby-right-card">
-          <div className="lrec-card px-box">
-            <div className="lrec-top-strip">
-              <span className="lrec-kicker">
-                <PxIcon name="sparkles" size={14} />
-                <span id="hud-update-text" className="update-bar-text">
-                  {hudUpdateText}
-                </span>
-              </span>
-              <div className="lrec-top-actions">
-                <button
-                  id="quick-sync-btn"
-                  className="lrec-mini-btn"
-                  type="button"
-                  title="Проверить обновления сборки"
-                  onClick={async () => {
-                    await loadModpacks();
-                    const cur = getSelectedPackFromState(useLauncherStore.getState());
-                    if (!cur) {
-                      showToast("Список сборок обновлён");
-                      return;
-                    }
-                    await syncPack(cur.id);
-                  }}
-                >
-                  <PxIcon name="refresh" size={12} />
-                </button>
-                <button
-                  id="refresh-lobby-news-btn"
-                  className="lrec-mini-btn"
-                  type="button"
-                  title="Обновить ленту новостей"
-                  onClick={async () => {
-                    await loadNews();
-                    showToast("Лента новостей обновлена");
-                  }}
-                >
-                  <PxIcon name="refresh" size={12} />
-                </button>
-              </div>
-            </div>
-
-            <div className="lrec-content-wrap">
-              <div id="lobby-news-list" className="news-feed-list">
-                {!news.length ? (
-                  <div className="news-item-card tag-info">
-                    <div className="news-item-meta">
-                      <span className="news-tag-pill">STELLARIA ORBIT</span>
-                      <span className="news-date">2026</span>
+                  {!modpacks.length ? (
+                    <div className="menu-note">
+                      All of Create Aeronautics · 1.21.1 · NeoForge
                     </div>
-                    <div className="news-item-title">Орбитальный хаб готов</div>
-                    <div className="news-item-body">
-                      Выбери сборку внизу или настрой 3D-скин с объёмными слоями.
-                    </div>
-                  </div>
-                ) : (
-                  news.map((item) => (
-                    <button
-                      key={item.id + item.title}
-                      type="button"
-                      className={`news-item-card ${newsTagClass(item.tag)}`}
-                      onClick={() => openNewsModal(item)}
-                    >
-                      <div className="news-item-meta">
-                        <span className="news-tag-pill">
-                          {item.pinned ? "★ " : ""}
-                          {item.tag || "ОБНОВЛЕНИЕ"}
-                        </span>
-                        <span className="news-date">{fmtShortDate(item.created_at)}</span>
-                      </div>
-                      <div className="news-item-title">{item.title}</div>
-                      {item.body ? <div className="news-item-body">{item.body}</div> : null}
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-
-            <div id="lobby-news-title" style={{ display: "none" }} />
-            <div id="lobby-news-dots" className="lrec-dots" aria-hidden="true">
-              {Array.from(
-                { length: Math.min(5, Math.max(1, news.length || 1)) },
-                (_, i) => (
-                  <span key={i} className={i === 0 ? "on" : ""} />
-                )
-              )}
-            </div>
-          </div>
-        </aside>
-
-        {/* Bottom Centered Launch Dock & Action Chips */}
-        <footer className="launch-dock-wrap lobby-side">
-          <div className="lobby-who">
-            <div className="lobby-chips hero-quick-row">
-              <button
-                id="hero-find-rooms-btn"
-                className="lchip"
-                type="button"
-                onClick={() => void openLan()}
-              >
-                <PxIcon name="search" size={15} />
-                <b>Миры друзей</b>
-              </button>
-
-              <button
-                id="hero-host-world-btn"
-                className="lchip"
-                type="button"
-                onClick={() => void openLan()}
-              >
-                <PxIcon name="users" size={15} />
-                <b>Позвать друга</b>
-              </button>
-
-              <button
-                id="hero-pose-btn"
-                className="lchip lchip-pose"
-                type="button"
-                title="Сменить 3D-позу персонажа (или двойной клик по Стиву)"
-                onClick={cyclePose}
-              >
-                <b id="hero-pose-label">{POSE_LABELS[pose]}</b>
-              </button>
-            </div>
-          </div>
-
-          <div className="dock-anchor">
-            <div
-              id="dock-pack-popover"
-              ref={popoverRef}
-              className={popoverOpen ? "dock-popover px-box" : "dock-popover px-box hidden"}
-            >
-              <div className="popover-head">
-                <span>Быстрая смена сборки</span>
-                <button
-                  id="dock-open-library-btn"
-                  className="popover-lib-link"
-                  type="button"
-                  onClick={() => {
-                    setPopoverOpen(false);
-                    void openModpacks("library");
-                  }}
-                >
-                  Открыть библиотеку →
-                </button>
-              </div>
-              <div id="dock-popover-list" className="popover-list">
-                {!modpacks.length ? (
-                  <div className="meta-text">
-                    Сборок пока нет. Загрузите сборку в веб-админке.
-                  </div>
-                ) : (
-                  modpacks.map((p) => {
-                    const imgUrl = p.icon_url
-                      ? `${baseUrl}${p.icon_url}?t=${encodeURIComponent(p.updated_at || String(p.revision))}`
-                      : "/static/assets/pack_default.png";
-                    const isSel = p.id === pack?.id;
-                    return (
+                  ) : (
+                    modpacks.map((p) => (
                       <button
                         key={p.id}
                         type="button"
-                        className={isSel ? "popover-item active" : "popover-item"}
+                        className="menu-row"
                         onClick={() => {
                           selectPack(p.id);
-                          setPopoverOpen(false);
+                          setPackMenuOpen(false);
                         }}
                       >
-                        <div className="popover-item-icon">
-                          <img src={imgUrl} alt="" />
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 900, fontSize: 14 }}>{p.name}</div>
-                          <div className="meta-text">
-                            {p.mc_version} · {p.loader} · {p.file_count} файлов
-                          </div>
-                        </div>
                         <span
-                          style={{
-                            fontWeight: 900,
-                            color: isSel ? "#facc15" : "#9ca3af",
-                          }}
-                        >
-                          {isSel ? "✓ Выбрана" : "Выбрать"}
+                          className={`status-dot ${p.id === pack?.id ? "" : "muted"}`}
+                        />
+                        <span style={{ flex: 1 }}>{p.name}</span>
+                        <span className="mono" style={{ fontSize: 11, color: "#71717A" }}>
+                          {p.mc_version} · {fmtBytes(p.total_size)}
                         </span>
                       </button>
-                    );
-                  })
-                )}
-              </div>
+                    ))
+                  )}
+                </div>
+              ) : null}
             </div>
 
-            <div className="launch-dock lobby-row">
-              <div id="selected-pack-card" className="dock-pack-card lobby-mode-card">
-                <div
-                  id="dock-pack-icon"
-                  ref={dockPackIconRef}
-                  className="dock-pack-icon lobby-mode-art"
-                  title="Нажмите, чтобы сменить сборку"
-                  onClick={() => setPopoverOpen((o) => !o)}
-                >
-                  <img id="dock-pack-img" src={packIconUrl} alt="" />
-                  <span id="dock-pack-letter" className="hidden">
-                    S
-                  </span>
-                  <span id="dock-source-tag" className="source-tag">
-                    {sourceTagText}
-                  </span>
-                </div>
+            <button
+              id="hero-pack-settings-btn"
+              type="button"
+              className="btn-icon"
+              title="Настройки сборки"
+              aria-label="Настройки сборки"
+              onClick={() => void openSettings()}
+            >
+              <IconSettings size={16} />
+            </button>
 
-                <div className="dock-pack-body lobby-mode-body">
-                  <div className="dock-eyebrow lobby-mode-lab">СЕГОДНЯ ИГРАЕМ</div>
-                  <b id="dock-pack-name" className="dock-pack-name">
-                    {pack ? pack.name : "Нет сборок"}
-                  </b>
-                  <div id="dock-pack-meta" className="dock-pack-meta">
-                    {pack ? `${pack.mc_version} · ${pack.loader}` : "Добавьте сборку в веб-админке"}
-                  </div>
-                  <div className="dock-change-row">
-                    <button
-                      id="dock-change-pack-btn"
-                      ref={dockChangeBtnRef}
-                      className="dock-change-link"
-                      type="button"
-                      onClick={() => setPopoverOpen((o) => !o)}
-                    >
-                      Сменить сборку ▸
-                    </button>
-                    <span className="dock-status-sep">·</span>
-                    <span id="dock-status-line" className="dock-status-inline">
-                      {dockStatusLine}
-                    </span>
-                    <span
-                      id="progress-pct"
-                      className={isInstalling ? "dock-pct" : "dock-pct hidden"}
-                    >
-                      {progressPct}%
-                    </span>
-                  </div>
-                </div>
-
-                <div className="dock-progress-track">
-                  <div
-                    id="progress-bar"
-                    className="dock-progress-fill"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="play-col">
-                <button
-                  id="main-play-btn"
-                  className={running ? "px-play-huge is-running" : "px-play-huge"}
-                  type="button"
-                  onClick={() => {
-                    if (running) {
-                      void stopGame();
-                      return;
-                    }
-                    if (!pack) {
-                      showToast("Нет доступных сборок — загрузите в веб-админке");
-                      return;
-                    }
-                    void playPack(pack.id);
-                  }}
-                >
-                  <PxIcon name={running ? "stop" : "play"} size={28} className="play-tri" />
-                  <div className="play-text-wrap">
-                    <span id="main-play-label" className="play-main">
-                      {running ? "В игре" : "Играть"}
-                    </span>
-                    <div className="play-sub-row">
-                      <span id="play-sub-label" className="play-sub">
-                        {playSubLabel}
-                      </span>
-                      <span className="play-mini-meter">
-                        <i id="play-mini-fill" style={{ width: playMiniWidth }} />
-                      </span>
-                    </div>
-                  </div>
-                </button>
-              </div>
-            </div>
+            <button
+              id="tile-folder"
+              type="button"
+              className="btn-icon"
+              title="Открыть папку сборки"
+              aria-label="Открыть папку сборки"
+              onClick={handleOpenFolder}
+            >
+              <IconFolder size={16} />
+            </button>
           </div>
-        </footer>
-
-        {/* Bottom-Right Corner Utilities */}
-        <div className="lobby-corner-tools">
-          <button
-            id="dock-ram-btn"
-            className="corner-chip"
-            type="button"
-            title="Настройки ОЗУ и Java"
-            onClick={() => void openSettings()}
-          >
-            <PxIcon name="ram" size={14} />
-            <b id="dock-ram-label">{`${((snapshot?.ram_mb || 4096) / 1024).toFixed(1)} ГБ`}</b>
-          </button>
-
-          <button
-            id="tile-folder"
-            className="corner-square"
-            type="button"
-            title="Открыть папку сборки"
-            onClick={() => {
-              if (!pack) {
-                showToast("Сначала выберите сборку");
-                return;
-              }
-              void openPackFolder(pack.slug);
-            }}
-          >
-            <PxIcon name="folder" size={18} />
-          </button>
         </div>
-      </main>
-    </div>
+
+        <div className="hero-artwork" aria-hidden="true">
+          {packIconUrl ? (
+            <img src={packIconUrl} alt="" />
+          ) : (
+            <HeroAirshipArtwork />
+          )}
+          <div className="hero-artwork-mask" />
+        </div>
+
+        {isInstalling ? (
+          <div className="hero-progress-line">
+            <div
+              id="progress-bar"
+              className="hero-progress-fill"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        ) : null}
+      </div>
+
+      {/* Row 2: 65% News Changelog / 35% Character Studio */}
+      <div className="home-bottom">
+        <div id="lobby-news-card" className="surface-card">
+          <div className="card-head">
+            <div className="card-title-group">
+              <h2 className="card-title">Новости и обновления</h2>
+              <span className="count-chip">{displayNews.length}</span>
+            </div>
+            {showDetected || guestRoom ? (
+              <div className="lan-banner-strip">
+                {showDetected ? (
+                  <>
+                    <span>
+                      LAN-мир на порту <code className="mono">{detPort}</code>
+                    </span>
+                    <button
+                      id="quick-share-lan-btn"
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => {
+                        if (detPort) {
+                          void startHosting({
+                            name: `Мир ${user?.username || "Игрока"}`,
+                            port: detPort,
+                            packId: pack?.id || "",
+                          });
+                        }
+                      }}
+                    >
+                      Открыть друзьям
+                    </button>
+                  </>
+                ) : guestRoom ? (
+                  <>
+                    <span>
+                      Туннель: <code className="mono">{guestRoom.address}</code>
+                    </span>
+                    <button
+                      id="quick-launch-room-btn"
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={() => {
+                        const pid = guestRoom.modpack_id || pack?.id;
+                        if (pid) void playPack(pid, guestRoom.address);
+                      }}
+                    >
+                      Войти
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div id="lobby-news-list" className="news-list">
+            {displayNews.map((item, idx) => {
+              const tagUpper = String(item.tag || "ОБНОВЛЕНИЕ").toUpperCase();
+              const tagCls = tagUpper.includes("ИВЕНТ")
+                ? "news-tag is-event"
+                : tagUpper.includes("ОБНОВ")
+                  ? "news-tag is-update"
+                  : "news-tag";
+              return (
+                <button
+                  key={`${item.id}-${idx}`}
+                  type="button"
+                  className="news-row"
+                  onClick={() => openNewsModal(item)}
+                >
+                  <span className="news-date">{item.shortDate}</span>
+                  <span className="news-row-main">
+                    <span className={tagCls}>{tagUpper}</span>
+                    <span className="news-row-title">{item.title}</span>
+                  </span>
+                  <span className="news-row-arrow">
+                    <IconArrowRight size={15} />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="surface-card">
+          <div className="card-head">
+            <h2 className="card-title">Персонаж</h2>
+          </div>
+
+          <div className="character-stage-wrap">
+            <div className="studio-backlight" aria-hidden="true" />
+            <SkinStage
+              canvasId="skin-3d-canvas"
+              canvasClassName="skin-3d-canvas"
+              hostClassName="home-skin-host"
+              skinUrl={elySkinUrl}
+              capeUrl={elyCapeUrl}
+              slim={elySlim}
+              pose={pose}
+              targetYaw={lobbyYaw}
+              paused={pauseLobbyStage}
+              nick={user?.username || "Zloy_Divan"}
+              variant="lobby"
+              customFrame={HOME_SKIN_FRAME}
+              showNametag={false}
+              onBodyClick={openWardrobe}
+              onPoseChange={setPose}
+            />
+          </div>
+
+          <div className="character-controls">
+            <div className="anim-switcher" role="group" aria-label="Анимация персонажа">
+              <button
+                id="hero-pose-prev-btn"
+                type="button"
+                className="anim-step-btn"
+                aria-label="Предыдущая анимация"
+                onClick={() => stepPose(-1)}
+              >
+                <IconChevronLeft size={14} />
+              </button>
+              <button
+                id="hero-pose-btn"
+                type="button"
+                className="anim-label-btn"
+                onClick={() => stepPose(1)}
+              >
+                <span id="hero-pose-label">{animLabel}</span>
+              </button>
+              <button
+                id="hero-pose-next-btn"
+                type="button"
+                className="anim-step-btn"
+                aria-label="Следующая анимация"
+                onClick={() => stepPose(1)}
+              >
+                <IconChevronRight size={14} />
+              </button>
+            </div>
+
+            <button
+              id="hero-host-world-btn"
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => void openLan()}
+            >
+              Пати
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

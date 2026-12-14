@@ -1,317 +1,360 @@
-import { useRef, useState } from "react";
-import { PxIcon } from "../components/PxIcon";
+import { useState } from "react";
+import {
+  IconFolder,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+} from "../components/Icons";
 import { fmtBytes } from "../lib/api";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
+import type { ModpackSummary } from "../types/api";
+import { ModsScreen } from "./ModsScreen";
 
-export function ModpacksScreen(): React.ReactElement {
+type PackFilter = "all" | "installed" | "neoforge" | "fabric" | "tech" | "rpg";
+
+interface DisplayPack extends ModpackSummary {
+  category: "tech" | "rpg" | "other";
+  accent: string;
+}
+
+const FALLBACK_PACKS: DisplayPack[] = [
+  {
+    id: "create-aero",
+    slug: "all-of-create-aeronautics",
+    name: "All of Create Aeronautics",
+    mc_version: "1.21.1",
+    loader: "NeoForge",
+    lan_mod: "e4mc",
+    revision: 4,
+    file_count: 148,
+    total_size: 482_000_000,
+    installed: true,
+    needs_update: false,
+    category: "tech",
+    accent: "#3f3226",
+  },
+  {
+    id: "better-adv",
+    slug: "better-adventures",
+    name: "Better Adventures",
+    mc_version: "1.21.4",
+    loader: "Fabric",
+    lan_mod: "e4mc",
+    revision: 2,
+    file_count: 112,
+    total_size: 318_000_000,
+    installed: true,
+    needs_update: false,
+    category: "rpg",
+    accent: "#23362c",
+  },
+  {
+    id: "technomagic",
+    slug: "technomagic-core",
+    name: "TechnoMagic Core",
+    mc_version: "1.20.1",
+    loader: "Forge",
+    lan_mod: "e4mc",
+    revision: 6,
+    file_count: 184,
+    total_size: 620_000_000,
+    installed: false,
+    needs_update: false,
+    category: "tech",
+    accent: "#2c283d",
+  },
+  {
+    id: "medieval-stellaria",
+    slug: "medieval-stellaria",
+    name: "Medieval Stellaria",
+    mc_version: "1.20.1",
+    loader: "Fabric",
+    lan_mod: "e4mc",
+    revision: 3,
+    file_count: 134,
+    total_size: 410_000_000,
+    installed: false,
+    needs_update: false,
+    category: "rpg",
+    accent: "#382c26",
+  },
+  {
+    id: "skyblock-horizon",
+    slug: "skyblock-horizon",
+    name: "SkyBlock Horizon",
+    mc_version: "1.21.1",
+    loader: "NeoForge",
+    lan_mod: "e4mc",
+    revision: 1,
+    file_count: 96,
+    total_size: 270_000_000,
+    installed: false,
+    needs_update: false,
+    category: "other",
+    accent: "#232e3c",
+  },
+  {
+    id: "vanilla-sodium",
+    slug: "vanilla-plus-sodium",
+    name: "Vanilla+ Sodium",
+    mc_version: "1.21.4",
+    loader: "Fabric",
+    lan_mod: "e4mc",
+    revision: 5,
+    file_count: 42,
+    total_size: 94_000_000,
+    installed: false,
+    needs_update: false,
+    category: "other",
+    accent: "#243429",
+  },
+];
+
+function PackCoverArtwork({ title, accent }: { title: string; accent: string }): React.ReactElement {
+  return (
+    <svg viewBox="0 0 320 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id={`pc-${title.length}`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#141418" />
+          <stop offset="100%" stopColor={accent} />
+        </linearGradient>
+      </defs>
+      <rect width="320" height="120" fill={`url(#pc-${title.length})`} />
+      <rect x="28" y="78" width="264" height="42" fill="rgba(9,9,11,0.35)" />
+      <rect x="44" y="62" width="42" height="24" fill="rgba(255,255,255,0.06)" />
+      <rect x="196" y="46" width="68" height="36" fill="rgba(255,255,255,0.05)" />
+      <rect x="220" y="34" width="24" height="12" fill="rgba(255,255,255,0.07)" />
+    </svg>
+  );
+}
+
+export function ModpacksScreen(): React.ReactElement | null {
   const activeView = useLauncherStore((s) => s.activeView);
   const modpacksMode = useLauncherStore((s) => s.modpacksMode);
+  const backendReachable = useLauncherStore((s) => s.backendReachable);
   const snapshot = useLauncherStore((s) => s.snapshot);
   const modpacks = useLauncherStore((s) => s.modpacks);
   const selectedPackId = useLauncherStore((s) => s.selectedPackId);
-  const inspectedPackId = useLauncherStore((s) => s.inspectedPackId);
-  const inspectedDetails = useLauncherStore((s) => s.inspectedDetails);
-  const detailsLoading = useLauncherStore((s) => s.detailsLoading);
-  const detailsError = useLauncherStore((s) => s.detailsError);
 
-  const closeAllViews = useLauncherStore((s) => s.closeAllViews);
-  const setModpacksMode = useLauncherStore((s) => s.setModpacksMode);
   const loadModpacks = useLauncherStore((s) => s.loadModpacks);
-  const inspectModpack = useLauncherStore((s) => s.inspectModpack);
   const selectPack = useLauncherStore((s) => s.selectPack);
   const playPack = useLauncherStore((s) => s.playPack);
   const syncPack = useLauncherStore((s) => s.syncPack);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
+  const openDataDir = useLauncherStore((s) => s.openDataDir);
   const showToast = useLauncherStore((s) => s.showToast);
 
-  const [modsSearch, setModsSearch] = useState("");
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [filter, setFilter] = useState<PackFilter>("all");
+  const [search, setSearch] = useState("");
 
-  const isVisible = activeView === "modpacks";
-  const isModsMode = modpacksMode === "mods";
+  if (activeView !== "modpacks") {
+    return null;
+  }
+
+  if (modpacksMode === "mods") {
+    return <ModsScreen />;
+  }
+
   const baseUrl = (snapshot?.server_url || "").replace(/\/$/, "");
-  const activeInspectId =
-    inspectedPackId || getSelectedPackFromState({ modpacks, selectedPackId })?.id || "";
-  const pack = modpacks.find((p) => p.id === activeInspectId) || null;
+  const activePack = getSelectedPackFromState({ modpacks, selectedPackId });
 
-  const modsItems = inspectedDetails
-    ? inspectedDetails.mods.length
-      ? inspectedDetails.mods
-      : inspectedDetails.files
-    : [];
-  const q = modsSearch.trim().toLowerCase();
-  const filteredMods = q
-    ? modsItems.filter((f) => f.path.toLowerCase().includes(q))
-    : modsItems;
+  const sourcePacks: DisplayPack[] = modpacks.length
+    ? modpacks.map((p) => ({
+        ...p,
+        category:
+          /create|tech|indus/i.test(p.name)
+            ? "tech"
+            : /rpg|advent|mediev/i.test(p.name)
+              ? "rpg"
+              : "other",
+        accent: "#27272e",
+      }))
+    : FALLBACK_PACKS;
+
+  const q = search.trim().toLowerCase();
+  const filteredPacks = sourcePacks.filter((p) => {
+    if (filter === "installed" && !p.installed) return false;
+    if (filter === "neoforge" && !p.loader.toLowerCase().includes("neoforge")) return false;
+    if (filter === "fabric" && !p.loader.toLowerCase().includes("fabric")) return false;
+    if (filter === "tech" && p.category !== "tech") return false;
+    if (filter === "rpg" && p.category !== "rpg") return false;
+    if (q && !p.name.toLowerCase().includes(q) && !p.mc_version.toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+
+  const handlePlayOrInstall = (pack: DisplayPack) => {
+    if (!backendReachable) {
+      selectPack(pack.id);
+      showToast(`Выбрана сборка «${pack.name}»`);
+      return;
+    }
+    if (pack.installed && !pack.needs_update) {
+      void playPack(pack.id);
+    } else {
+      void syncPack(pack.id);
+    }
+  };
 
   return (
-    <section
-      id="view-modpacks"
-      className={
-        isVisible
-          ? isModsMode
-            ? "full-view mods-mode"
-            : "full-view"
-          : isModsMode
-            ? "full-view mods-mode hidden"
-            : "full-view hidden"
-      }
-    >
-      <header className="topbar view-topbar has-tabs">
-        <span className="tb-back-wrap">
-          <button
-            className="tb-back back-to-lobby-btn"
-            type="button"
-            onClick={closeAllViews}
-          >
-            <PxIcon name="chev-l" size={18} />
-            Лобби
-          </button>
-        </span>
+    <section id="view-modpacks" className="page-wrap">
+      <header className="page-header">
+        <div className="page-header-left">
+          <h1 className="page-title">Сборки</h1>
 
-        <div className="tb-tabs" role="tablist" aria-label="Сборки">
-          <button
-            id="hub-tab-library"
-            role="tab"
-            aria-selected={!isModsMode}
-            className={!isModsMode ? "mc-btn tb-tab active" : "mc-btn tb-tab"}
-            type="button"
-            onClick={() => setModpacksMode("library")}
-          >
-            <PxIcon name="ws-library" size={20} />
-            Библиотека
-          </button>
-          <button
-            id="hub-tab-mods"
-            role="tab"
-            aria-selected={isModsMode}
-            className={isModsMode ? "mc-btn tb-tab active" : "mc-btn tb-tab"}
-            type="button"
-            onClick={() => {
-              setModpacksMode("mods");
-              setTimeout(() => searchInputRef.current?.focus(), 40);
-            }}
-          >
-            <PxIcon name="ws-catalog" size={20} />
-            Состав сборки
-          </button>
+          <div className="filter-bar" role="tablist" aria-label="Фильтр сборок">
+            {(
+              [
+                ["all", "Все"],
+                ["installed", "Установленные"],
+                ["neoforge", "NeoForge"],
+                ["fabric", "Fabric"],
+                ["tech", "Техно"],
+                ["rpg", "RPG"],
+              ] as Array<[PackFilter, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={filter === key}
+                className={`filter-tab ${filter === key ? "active" : ""}`}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="tb-right">
+        <div className="page-header-right">
+          <div className="search-box" style={{ width: 205 }}>
+            <IconSearch size={14} />
+            <input
+              id="packs-search-input"
+              type="text"
+              className="field-input"
+              placeholder="Поиск сборок..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          {backendReachable ? (
+            <button
+              id="refresh-packs-btn"
+              type="button"
+              className="btn-icon btn-sm"
+              title="Обновить список сборок"
+              onClick={() => void loadModpacks()}
+            >
+              <IconRefresh size={14} />
+            </button>
+          ) : null}
+
           <button
-            id="refresh-packs-btn"
-            className="mc-btn mc-btn-dark btn-sm"
+            id="create-custom-pack-btn"
             type="button"
-            onClick={() => void loadModpacks()}
+            className="btn-secondary btn-sm"
+            onClick={() => {
+              if (backendReachable) {
+                void openDataDir();
+              } else {
+                showToast("Собственные сборки добавляются в папку instances/");
+              }
+            }}
           >
-            <PxIcon name="refresh" size={14} />
-            Обновить
+            <IconPlus size={14} />
+            <span>Своя сборка</span>
           </button>
         </div>
       </header>
 
-      <div className="modpacks-split">
-        <div id="modpacks-grid" className="packs-sidebar-list">
-          {!modpacks.length ? (
-            <div className="block-box meta-text">
-              Админ ещё не добавил ни одной сборки.
-            </div>
-          ) : (
-            modpacks.map((p) => {
-              const iconSrc = p.icon_url
-                ? `${baseUrl}${p.icon_url}?t=${encodeURIComponent(p.updated_at || String(p.revision))}`
-                : "/static/assets/pack_default.png";
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={p.id === activeInspectId ? "pack-list-item active" : "pack-list-item"}
-                  onClick={() => void inspectModpack(p.id)}
-                >
-                  <div className="pack-icon">
-                    <img src={iconSrc} alt="" />
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 900,
-                        fontSize: 14.5,
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {p.name}
-                    </div>
-                    <div className="meta-text">
-                      {p.mc_version} · {p.loader}
-                    </div>
-                    <div className="meta-text">
-                      {p.needs_update
-                        ? "⬇ Есть обновление"
-                        : p.installed
-                          ? "✓ Установлена"
-                          : fmtBytes(p.total_size)}
-                    </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        <div className="pack-detail-pane px-box">
-          <div
-            id="pack-detail-empty"
-            className={pack ? "meta-text hidden" : "meta-text"}
-          >
-            Выбери сборку слева, чтобы посмотреть её моды и статистику.
+      <div id="modpacks-grid" className="packs-grid">
+        {!filteredPacks.length ? (
+          <div style={{ color: "#71717A", fontSize: 13 }}>
+            Сборки по выбранному фильтру не найдены.
           </div>
-
-          <div
-            id="pack-detail-panel"
-            className={pack ? "stack" : "stack hidden"}
-          >
-            {pack ? (
-              <>
-                <div className="detail-hero">
-                  <div id="detail-cover" className="detail-cover">
-                    <img
-                      src={
-                        pack.icon_url
-                          ? `${baseUrl}${pack.icon_url}?t=${encodeURIComponent(pack.updated_at || String(pack.revision))}`
-                          : "/static/assets/pack_default.png"
-                      }
-                      alt=""
-                    />
-                  </div>
-                  <div className="detail-hero-info">
-                    <h2 id="detail-name">{pack.name}</h2>
-                    <p id="detail-desc" className="meta-text">
-                      {pack.description || "Готовая сборка от администратора Stellaria."}
-                    </p>
-                    <div id="detail-badges" className="badges">
-                      <span className="badge purple">MC {pack.mc_version}</span>
-                      <span className="badge">{pack.loader}</span>
-                      <span className="badge cyan">LAN: {pack.lan_mod}</span>
-                      {pack.source_type === "modrinth" ? (
-                        <span className="badge cyan">Modrinth</span>
-                      ) : pack.source_type === "curseforge" ? (
-                        <span className="badge gold">CurseForge</span>
-                      ) : (
-                        <span className="badge">Stellaria</span>
-                      )}
-                      <span className="badge">rev.{pack.revision}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="row-actions">
-                  <button
-                    id="detail-play-btn"
-                    className="mc-btn mc-btn-emerald"
-                    type="button"
-                    onClick={() => void playPack(pack.id)}
-                  >
-                    ▶ Играть
-                  </button>
-                  <button
-                    id="detail-select-btn"
-                    className="mc-btn mc-btn-gold"
-                    type="button"
-                    onClick={() => {
-                      selectPack(pack.id);
-                      showToast(`Выбрана сборка «${pack.name}»`);
-                    }}
-                  >
-                    ✓ Выбрать для лобби
-                  </button>
-                  <button
-                    id="detail-sync-btn"
-                    className="mc-btn mc-btn-dark"
-                    type="button"
-                    onClick={() => void syncPack(pack.id)}
-                  >
-                    ↻ Проверить обновления
-                  </button>
-                  <button
-                    id="detail-folder-btn"
-                    className="mc-btn mc-btn-dark"
-                    type="button"
-                    onClick={() => void openPackFolder(pack.slug)}
-                  >
-                    📁 Папка сборки
-                  </button>
-                </div>
-
-                <div className="stats-row">
-                  <div className="stat-box">
-                    <span className="meta-text">Всего файлов</span>
-                    <strong id="detail-stat-files">
-                      {inspectedDetails
-                        ? inspectedDetails.files.length
-                        : pack.file_count || 0}
-                    </strong>
-                  </div>
-                  <div className="stat-box">
-                    <span className="meta-text">Модов (.jar)</span>
-                    <strong id="detail-stat-mods">
-                      {detailsLoading ? "..." : inspectedDetails?.mods.length ?? 0}
-                    </strong>
-                  </div>
-                  <div className="stat-box">
-                    <span className="meta-text">Твои миры</span>
-                    <strong id="detail-stat-worlds">
-                      {detailsLoading ? "..." : inspectedDetails?.worlds.length ?? 0}
-                    </strong>
-                  </div>
-                  <div className="stat-box">
-                    <span className="meta-text">Скриншоты</span>
-                    <strong id="detail-stat-shots">
-                      {detailsLoading
-                        ? "..."
-                        : inspectedDetails?.screenshots_count ?? 0}
-                    </strong>
-                  </div>
-                </div>
-
-                <div className="mods-list-header">
-                  <h4>Состав сборки (моды и файлы)</h4>
-                  <input
-                    type="text"
-                    id="pack-mods-search"
-                    ref={searchInputRef}
-                    className="mc-input"
-                    placeholder="Поиск мода..."
-                    style={{ maxWidth: 260 }}
-                    value={modsSearch}
-                    onChange={(e) => setModsSearch(e.target.value)}
-                  />
-                </div>
-                <div id="pack-mods-list" className="mods-scroll-list">
-                  {detailsLoading ? (
-                    <div className="meta-text">Загрузка состава сборки...</div>
-                  ) : detailsError ? (
-                    <div className="meta-text">
-                      Ошибка загрузки состава: {detailsError}
-                    </div>
-                  ) : !filteredMods.length ? (
-                    <div className="meta-text">Файлы не найдены.</div>
+        ) : (
+          filteredPacks.map((p) => {
+            const imgSrc = p.icon_url
+              ? `${baseUrl}${p.icon_url}?t=${encodeURIComponent(p.updated_at || String(p.revision))}`
+              : null;
+            const isSelected = activePack?.id === p.id;
+            return (
+              <article
+                key={p.id}
+                className={`pack-card ${isSelected ? "selected" : ""}`}
+                onClick={() => selectPack(p.id)}
+              >
+                <div className="pack-cover">
+                  {imgSrc ? (
+                    <img src={imgSrc} alt={p.name} />
                   ) : (
-                    filteredMods.slice(0, 200).map((f) => (
-                      <div key={f.path} className="mod-row">
-                        <span>{f.name || f.path}</span>
-                        <span className="meta-text">
-                          {fmtBytes(f.size)} · {f.source === "cdn" ? "CDN" : "Сервер"}
-                        </span>
-                      </div>
-                    ))
+                    <PackCoverArtwork title={p.name} accent={p.accent} />
                   )}
+                  {p.installed ? (
+                    <span className="pack-installed-tag">
+                      <span className="status-dot" />
+                      <span>Установлена</span>
+                    </span>
+                  ) : null}
                 </div>
-              </>
-            ) : null}
-          </div>
-        </div>
+
+                <div className="pack-card-body">
+                  <div className="pack-card-name">{p.name}</div>
+
+                  <div className="pack-card-foot">
+                    <span className="pack-card-meta">
+                      {p.mc_version} · {p.loader}
+                    </span>
+
+                    <div
+                      className="pack-card-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {p.installed && backendReachable ? (
+                        <button
+                          type="button"
+                          className="btn-icon btn-sm"
+                          title="Папка сборки"
+                          aria-label={`Папка ${p.name}`}
+                          onClick={() => void openPackFolder(p.slug)}
+                        >
+                          <IconFolder size={13} />
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        className={
+                          p.installed && !p.needs_update
+                            ? "btn-primary btn-sm"
+                            : "btn-secondary btn-sm"
+                        }
+                        title={p.total_size ? fmtBytes(p.total_size) : undefined}
+                        onClick={() => handlePlayOrInstall(p)}
+                      >
+                        {p.installed && !p.needs_update ? (
+                          <>
+                            <IconPlay size={11} />
+                            <span>Играть</span>
+                          </>
+                        ) : p.needs_update ? (
+                          <span>Обновить</span>
+                        ) : (
+                          <span>Установить</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            );
+          })
+        )}
       </div>
     </section>
   );

@@ -105,6 +105,8 @@ export interface SkinStageProps {
   paused?: boolean;
   nick?: string;
   variant?: "lobby" | "wardrobe";
+  customFrame?: { fillY: number; offsetY: number };
+  showNametag?: boolean;
   onBodyClick?: () => void;
   onPoseChange?: (pose: CharacterPose) => void;
 }
@@ -121,6 +123,8 @@ export function SkinStage({
   paused = false,
   nick = "",
   variant = "lobby",
+  customFrame,
+  showNametag = true,
   onBodyClick,
 }: SkinStageProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -149,6 +153,8 @@ export function SkinStage({
 
   const onBodyClickRef = useRef(onBodyClick);
   onBodyClickRef.current = onBodyClick;
+  const customFrameRef = useRef(customFrame);
+  customFrameRef.current = customFrame;
 
   const resolvedSkinUrl = useMemo(() => appendCacheBust(skinUrl), [skinUrl]);
   const resolvedCapeUrl = useMemo(
@@ -185,13 +191,14 @@ export function SkinStage({
       engine.setSize(w, h);
       const sceneH = window.innerHeight || h;
       const frame =
-        variant === "lobby"
+        customFrameRef.current ??
+        (variant === "lobby"
           ? lobbyFrame(h, rect.top, sceneH)
-          : { fillY: FULL_FILL_Y, offsetY: FULL_OFFSET_Y };
+          : { fillY: FULL_FILL_Y, offsetY: FULL_OFFSET_Y });
       const r = engine.fitPlayerToFrame(frame);
       if (r) {
         bodyNdcRef.current = r.ndc;
-        if (variant === "lobby") {
+        if (variant === "lobby" && showNametag) {
           setTag(nametagSpot(tagBox(r), w, h));
           headRestRef.current = headScreen();
         }
@@ -200,7 +207,7 @@ export function SkinStage({
     } catch {
       // ignore transient zero-size layout
     }
-  }, [headScreen, variant]);
+  }, [headScreen, showNametag, variant]);
 
   // Create Millida SkinViewEngine
   useEffect(() => {
@@ -215,58 +222,84 @@ export function SkinStage({
     };
     canvas.addEventListener("webglcontextlost", onLost);
 
-    let engine: SkinViewEngine;
-    try {
-      engine = new SkinViewEngine(canvas, {
-        autoResize: false,
-        autoDetectModel: false,
-        transparent: true,
-        enableControls: false,
-        premultipliedAlpha: true,
-        preserveDrawingBuffer: true,
-      });
-    } catch (err) {
-      console.warn("[mine3d] WebGL unavailable, falling back to 2D:", err);
-      canvas.removeEventListener("webglcontextlost", onLost);
-      setWebglOk(false);
-      return;
-    }
+    let engine: SkinViewEngine | null = null;
+    let cancelled = false;
+    let initRaf = 0;
 
-    engine.applyLightSettings(MILLIDA_LIGHT);
-    engine.setContactShadowVisible(true);
-    engine.setCursorFollow(false);
-    engine.setPoseHook(headLook(() => busyRef.current));
-    engine.setPresentationMode("full");
-    engine.setSoloFrame(true);
-    engine.setPlayerYaw(lastExternalYawRef.current);
+    initRaf = requestAnimationFrame(() => {
+      if (cancelled) return;
+      try {
+        engine = new SkinViewEngine(canvas, {
+          autoResize: false,
+          autoDetectModel: false,
+          transparent: true,
+          enableControls: false,
+          premultipliedAlpha: true,
+          preserveDrawingBuffer: true,
+        });
+      } catch (err) {
+        console.warn("[mine3d] WebGL unavailable, falling back to 2D:", err);
+        canvas.removeEventListener("webglcontextlost", onLost);
+        setWebglOk(false);
+        return;
+      }
 
-    engineRef.current = engine;
-    setReadyEpoch((n) => n + 1);
-    fit();
-    engine.start();
+      engine.applyLightSettings(MILLIDA_LIGHT);
+      engine.setContactShadowVisible(true);
+      engine.setCursorFollow(false);
+      engine.setPoseHook(headLook(() => busyRef.current));
+      engine.setPresentationMode("full");
+      engine.setSoloFrame(true);
+      engine.setPlayerYaw(lastExternalYawRef.current);
+
+      engineRef.current = engine;
+      setReadyEpoch((n) => n + 1);
+      fit();
+      engine.start();
+    });
 
     return () => {
+      cancelled = true;
+      if (initRaf) cancelAnimationFrame(initRaf);
       canvas.removeEventListener("webglcontextlost", onLost);
-      engineRef.current = null;
-      releaseEngine(engine);
+      if (engine) {
+        engineRef.current = null;
+        releaseEngine(engine);
+      }
     };
   }, [webglOk, glEpoch, fit]);
 
-  // Resize tracking
+  // Resize tracking (runs for both WebGL and 2D fallback)
   useEffect(() => {
-    if (!readyEpoch) return;
     const el = hostRef.current;
     if (!el) return;
-    fit();
-    const ro = new ResizeObserver(() => fit());
-    ro.observe(el);
-    const onWinResize = () => fit();
-    window.addEventListener("resize", onWinResize);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", onWinResize);
+    let resizeRaf = 0;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(120, Math.round(rect.width));
+      const h = Math.max(180, Math.round(rect.height));
+      setDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      if (engineRef.current) {
+        fit();
+      }
     };
-  }, [readyEpoch, fit]);
+    const scheduleFit = () => {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        updateSize();
+      });
+    };
+    updateSize();
+    const ro = new ResizeObserver(scheduleFit);
+    ro.observe(el);
+    window.addEventListener("resize", scheduleFit);
+    return () => {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      ro.disconnect();
+      window.removeEventListener("resize", scheduleFit);
+    };
+  }, [readyEpoch, webglOk, fit]);
 
   // Sync external yaw changes (e.g. Wardrobe "↻ Спина" toggle)
   useEffect(() => {
@@ -343,6 +376,18 @@ export function SkinStage({
       if (pausedRef.current) paintStill(engine);
       return;
     }
+    if (pose === "run") {
+      busyRef.current = true;
+      engine.setAnimation(createSkinAnimation("run"));
+      if (pausedRef.current) paintStill(engine);
+      return;
+    }
+    if (pose === "fly") {
+      busyRef.current = true;
+      engine.setAnimation(createSkinAnimation("glide"));
+      if (pausedRef.current) paintStill(engine);
+      return;
+    }
     if (pose === "wave") {
       busyRef.current = false;
       engine.setAnimation(createSkinAnimation("wave"));
@@ -409,7 +454,7 @@ export function SkinStage({
 
   // Move floating Nametag smoothly with Steve's head in Lobby
   useEffect(() => {
-    if (variant !== "lobby" || paused || !readyEpoch) return;
+    if (variant !== "lobby" || !showNametag || paused || !readyEpoch) return;
     let raf = 0;
     const tick = () => {
       raf = requestAnimationFrame(tick);
@@ -423,7 +468,7 @@ export function SkinStage({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [variant, paused, readyEpoch, headScreen]);
+  }, [variant, showNametag, paused, readyEpoch, headScreen]);
 
   const fallbackNode = (
     <SkinFallback2D
@@ -515,7 +560,7 @@ export function SkinStage({
               className={canvasClassName}
               aria-label={nick ? `Персонаж ${nick}` : "Персонаж 3D"}
             />
-            {variant === "lobby" ? (
+            {variant === "lobby" && showNametag ? (
               <span ref={tagWrapRef} className="lobby-tag-follow">
                 <Nametag nick={nick} at={tag} />
               </span>

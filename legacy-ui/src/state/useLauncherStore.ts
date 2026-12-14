@@ -1,0 +1,914 @@
+import { create } from "zustand";
+import { api } from "../lib/api";
+import type {
+  ActiveView,
+  AuthMode,
+  AuthProviderTab,
+  AuthSession,
+  CharacterPose,
+  ElyBrowserTarget,
+  ElyDirectLoginResponse,
+  ElyOAuthStartResponse,
+  ElyTextures,
+  GuestRoomState,
+  HostRoomState,
+  LanRoom,
+  LauncherSnapshot,
+  LauncherSseEvent,
+  ModpackDetails,
+  ModpackSummary,
+  ModpacksMode,
+  NewsItem,
+  SystemInfo,
+  UserProfile,
+} from "../types/api";
+
+const POSE_ORDER: CharacterPose[] = ["idle", "hero", "walk", "wave"];
+
+export const POSE_LABELS: Record<CharacterPose, string> = {
+  idle: "✦ Покой",
+  hero: "✦ Танец",
+  walk: "✦ Ходьба",
+  wave: "✦ Привет",
+};
+
+interface LauncherStoreState {
+  bootstrapped: boolean;
+  authenticated: boolean;
+  elyAuthenticated: boolean;
+  elyLoginBusy: boolean;
+  elySkinUrl: string | null;
+  elyCapeUrl: string | null;
+  elySlim: boolean;
+  authModalOpen: boolean;
+  authProviderTab: AuthProviderTab;
+  authInitialMode: AuthMode;
+
+  activeView: ActiveView;
+  activeTileId: string;
+  modpacksMode: ModpacksMode;
+
+  consoleOpen: boolean;
+  newsModalItem: NewsItem | null;
+  toastMessage: string | null;
+
+  snapshot: LauncherSnapshot | null;
+  modpacks: ModpackSummary[];
+  selectedPackId: string;
+  inspectedPackId: string;
+  inspectedDetails: ModpackDetails | null;
+  detailsLoading: boolean;
+  detailsError: string | null;
+
+  rooms: LanRoom[];
+  news: NewsItem[];
+  wardrobeYaw: number;
+  lobbyYaw: number;
+  pose: CharacterPose;
+
+  systemInfo: SystemInfo | null;
+  serverStatusText: string;
+  skinSeen: boolean;
+
+  showToast: (msg: string) => void;
+  setActiveView: (view: ActiveView, tileId?: string) => void;
+  closeAllViews: () => void;
+  setConsoleOpen: (open: boolean) => void;
+  openNewsModal: (item: NewsItem) => void;
+  closeNewsModal: () => void;
+  setAuthModalOpen: (open: boolean) => void;
+  openAuthModal: (provider?: AuthProviderTab, mode?: AuthMode) => void;
+
+  setModpacksMode: (mode: ModpacksMode) => void;
+
+  setPose: (pose: CharacterPose) => void;
+  cyclePose: () => void;
+  toggleWardrobeBack: () => void;
+
+  bootstrapApp: () => Promise<void>;
+  logout: () => Promise<void>;
+  setAuthSuccess: () => Promise<void>;
+  completeStellariaRegistration: (username: string, password: string) => Promise<void>;
+  startElyLogin: () => Promise<void>;
+  loginElyDirect: (login: string, password: string, totpCode?: string) => Promise<void>;
+  openElyBrowser: (target: ElyBrowserTarget) => Promise<void>;
+  loadElyTextures: (username: string) => Promise<void>;
+  refreshElySkin: () => Promise<void>;
+  applyStellariaSkin: (user: UserProfile | null | undefined) => void;
+  uploadSkinFile: (file: File, model: string) => Promise<void>;
+  deleteSkin: () => Promise<void>;
+  importElySkinToStellaria: (username: string) => Promise<void>;
+
+  loadModpacks: () => Promise<void>;
+  selectPack: (packId: string) => void;
+  inspectModpack: (packId: string) => Promise<void>;
+  playPack: (packId: string, quickJoinAddress?: string) => Promise<void>;
+  syncPack: (packId: string) => Promise<void>;
+  stopGame: () => Promise<void>;
+  openPackFolder: (slug: string) => Promise<void>;
+  clearConsoleLogs: () => void;
+
+  loadRooms: () => Promise<void>;
+  startHosting: (opts: { name: string; port: number; packId: string }) => Promise<void>;
+  stopHosting: () => Promise<void>;
+  joinRoom: (room: LanRoom) => Promise<void>;
+  leaveRoom: () => Promise<void>;
+
+  loadNews: () => Promise<void>;
+  refreshSystemInfo: () => Promise<void>;
+  saveSettings: (payload: {
+    ram_mb: number;
+    server_url: string;
+    auto_lan_share: boolean;
+    lan_broadcast: boolean;
+    jvm_args: string;
+    java_override: string;
+    ely_client_id?: string;
+    ely_client_secret?: string;
+    ely_redirect_uri?: string;
+  }) => Promise<void>;
+  testServer: (serverUrl: string) => Promise<void>;
+  openDataDir: () => Promise<void>;
+
+  markSkinSeen: () => void;
+  handleSseEvent: (ev: LauncherSseEvent) => void;
+}
+
+let toastTimer = 0;
+
+function readSelectedPackId(): string {
+  try {
+    return localStorage.getItem("stellaria_selected_pack") || "";
+  } catch {
+    return "";
+  }
+}
+
+function readSkinSeen(): boolean {
+  try {
+    return localStorage.getItem("stellaria_skin_seen") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function getSelectedPackFromState(state: {
+  modpacks: ModpackSummary[];
+  selectedPackId: string;
+}): ModpackSummary | null {
+  if (!state.modpacks.length) return null;
+  return (
+    state.modpacks.find((p) => p.id === state.selectedPackId) ||
+    state.modpacks[0] ||
+    null
+  );
+}
+
+export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
+  bootstrapped: false,
+  authenticated: false,
+  elyAuthenticated: false,
+  elyLoginBusy: false,
+  elySkinUrl: null,
+  elyCapeUrl: null,
+  elySlim: false,
+  authModalOpen: false,
+  authProviderTab: "ely",
+  authInitialMode: "login",
+
+  activeView: "lobby",
+  activeTileId: "tile-modpacks",
+  modpacksMode: "library",
+
+  consoleOpen: false,
+  newsModalItem: null,
+  toastMessage: null,
+
+  snapshot: null,
+  modpacks: [],
+  selectedPackId: readSelectedPackId(),
+  inspectedPackId: "",
+  inspectedDetails: null,
+  detailsLoading: false,
+  detailsError: null,
+
+  rooms: [],
+  news: [],
+  wardrobeYaw: 0.35,
+  lobbyYaw: 0.35,
+  pose: "idle",
+
+  systemInfo: null,
+  serverStatusText: "Гость · Steve",
+  skinSeen: readSkinSeen(),
+
+  showToast: (msg: string) => {
+    set({ toastMessage: msg });
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      set({ toastMessage: null });
+    }, 3200);
+  },
+
+  setActiveView: (view, tileId) => {
+    set({
+      activeView: view,
+      activeTileId: tileId ?? (view === "lobby" ? "tile-modpacks" : get().activeTileId),
+      consoleOpen: false,
+      newsModalItem: null,
+    });
+  },
+
+  closeAllViews: () => {
+    set({
+      activeView: "lobby",
+      activeTileId: "tile-modpacks",
+      consoleOpen: false,
+      newsModalItem: null,
+    });
+  },
+
+  setConsoleOpen: (open) => {
+    set({ consoleOpen: open });
+  },
+
+  openNewsModal: (item) => {
+    set({ newsModalItem: item });
+  },
+
+  closeNewsModal: () => {
+    set({ newsModalItem: null });
+  },
+
+  setAuthModalOpen: (open) => {
+    set({ authModalOpen: open });
+  },
+
+  openAuthModal: (provider = "ely", mode = "login") => {
+    set({
+      authModalOpen: true,
+      authProviderTab: provider,
+      authInitialMode: mode,
+    });
+  },
+
+  setModpacksMode: (mode) => {
+    set({ modpacksMode: mode });
+  },
+
+  setPose: (pose) => {
+    const yawPatch =
+      pose === "idle"
+        ? { lobbyYaw: 0.35, wardrobeYaw: 0.35 }
+        : pose === "hero"
+          ? { lobbyYaw: 0.46, wardrobeYaw: 0.46 }
+          : pose === "walk"
+            ? { lobbyYaw: -0.35, wardrobeYaw: -0.35 }
+            : { lobbyYaw: 0.28, wardrobeYaw: 0.28 };
+    set({ pose, ...yawPatch });
+  },
+
+  cyclePose: () => {
+    const cur = get().pose;
+    const idx = (POSE_ORDER.indexOf(cur) + 1) % POSE_ORDER.length;
+    const next = POSE_ORDER[idx] ?? "idle";
+    get().setPose(next);
+  },
+
+  toggleWardrobeBack: () => {
+    const cur = Math.abs(get().wardrobeYaw);
+    set({ wardrobeYaw: cur > 1.6 ? 0.35 : Math.PI - 0.35 });
+  },
+
+  markSkinSeen: () => {
+    try {
+      localStorage.setItem("stellaria_skin_seen", "1");
+    } catch {}
+    set({ skinSeen: true });
+  },
+
+  loadElyTextures: async (username) => {
+    const clean = username.trim();
+    if (!clean) {
+      set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
+      return;
+    }
+    try {
+      const tex = await api<ElyTextures>(
+        `/api/ely/textures/${encodeURIComponent(clean)}`
+      );
+      set({
+        elySkinUrl: tex.skinUrl ?? null,
+        elyCapeUrl: tex.capeUrl ?? null,
+        elySlim: !!tex.slim,
+      });
+    } catch {
+      set({
+        elySkinUrl: null,
+        elyCapeUrl: null,
+        elySlim: false,
+      });
+    }
+  },
+
+  bootstrapApp: async () => {
+    const snap = await api<LauncherSnapshot>("/api/state");
+    if (!snap.auth || !snap.auth.access_token || !snap.auth.user) {
+      set({
+        snapshot: snap,
+        authenticated: false,
+        elyAuthenticated: false,
+        elySkinUrl: null,
+        elyCapeUrl: null,
+        elySlim: false,
+        bootstrapped: true,
+        serverStatusText: "Вход не выполнен",
+      });
+      await Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
+      return;
+    }
+
+    let isEly = snap.auth.provider === "ely";
+    try {
+      const me = await api<{ provider?: string; user: UserProfile }>("/api/auth/me");
+      snap.auth.user = me.user;
+      if (me.provider) {
+        snap.auth.provider = me.provider;
+      }
+      isEly = (me.provider || snap.auth.provider) === "ely";
+    } catch {
+      set({
+        snapshot: snap,
+        authenticated: false,
+        elyAuthenticated: false,
+        elySkinUrl: null,
+        elyCapeUrl: null,
+        elySlim: false,
+        bootstrapped: true,
+        serverStatusText: "Требуется вход",
+      });
+      await Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
+      return;
+    }
+
+    set({
+      snapshot: snap,
+      authenticated: true,
+      elyAuthenticated: isEly,
+      bootstrapped: true,
+      serverStatusText: isEly ? "Аккаунт Ely.by" : "Аккаунт Stellaria",
+    });
+
+    await Promise.all([
+      get().loadModpacks(),
+      get().loadRooms(),
+      get().loadNews(),
+      isEly && snap.auth.user?.username
+        ? get().loadElyTextures(snap.auth.user.username)
+        : get().applyStellariaSkin(snap.auth.user ?? null),
+    ]);
+  },
+
+  applyStellariaSkin: (user) => {
+    const base = (get().snapshot?.server_url || "").replace(/\/$/, "");
+    const skinUrl = user?.skin_url ? `${base}${user.skin_url}` : null;
+    const capeUrl = user?.cape_url ? `${base}${user.cape_url}` : null;
+    set({
+      elySkinUrl: skinUrl,
+      elyCapeUrl: capeUrl,
+      elySlim: user?.skin_model === "slim",
+    });
+  },
+
+  uploadSkinFile: async (file: File, model: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name || "skin.png");
+    form.append("model", model);
+    const res = await api<{ user: Partial<UserProfile> }>("/api/skins/upload", {
+      method: "POST",
+      body: form,
+    });
+    const snap = get().snapshot;
+    const merged: UserProfile | null = snap?.auth?.user
+      ? { ...snap.auth.user, ...res.user }
+      : res.user
+      ? ({ id: "", username: "", uuid: "", ...res.user } as UserProfile)
+      : null;
+    if (snap && merged) {
+      set({ snapshot: { ...snap, auth: { ...snap.auth, user: merged } } });
+    }
+    get().applyStellariaSkin(merged);
+    get().showToast("Скин загружен на сервер Stellaria");
+  },
+
+  deleteSkin: async () => {
+    await api("/api/skins", { method: "DELETE" });
+    const snap = get().snapshot;
+    if (snap?.auth?.user) {
+      set({
+        snapshot: {
+          ...snap,
+          auth: {
+            ...snap.auth,
+            user: { ...snap.auth.user, skin_url: null, cape_url: null, skin_model: "classic" },
+          },
+        },
+      });
+    }
+    set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
+    get().showToast("Скин сброшен к Steve");
+  },
+
+  importElySkinToStellaria: async (username: string) => {
+    const clean = username.trim();
+    if (!clean) return;
+    const tex = await api<ElyTextures>(`/api/ely/textures/${encodeURIComponent(clean)}`);
+    if (!tex.skinUrl) {
+      throw new Error(`У игрока ${clean} нет скина на Ely.by`);
+    }
+    const dataUrlToBlob = async (dataUrl: string): Promise<Blob> => {
+      const res = await fetch(dataUrl);
+      return res.blob();
+    };
+    const model = tex.slim ? "slim" : "classic";
+    const skinBlob = await dataUrlToBlob(tex.skinUrl);
+    await get().uploadSkinFile(
+      new File([skinBlob], `${clean}-skin.png`, { type: "image/png" }),
+      model
+    );
+    if (tex.capeUrl) {
+      try {
+        const capeBlob = await dataUrlToBlob(tex.capeUrl);
+        const capeForm = new FormData();
+        capeForm.append("file", new File([capeBlob], `${clean}-cape.png`, { type: "image/png" }));
+        await api("/api/capes/upload", { method: "POST", body: capeForm });
+      } catch {
+        // Плащ опционален — не считаем ошибку критичной.
+      }
+    }
+    get().showToast(`Скин игрока ${clean} с Ely.by импортирован`);
+  },
+
+  setAuthSuccess: async () => {
+    set({ authModalOpen: false, elyLoginBusy: false });
+    await get().bootstrapApp();
+  },
+
+  completeStellariaRegistration: async (username: string, password: string) => {
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<{ access_token: string; user: UserProfile }>(
+        "/api/auth/register",
+        {
+          method: "POST",
+          json: {
+            username: username.trim(),
+            password,
+            server_url: (get().snapshot?.server_url || "").trim(),
+            invite_code: "STELLARIA-START",
+          },
+        }
+      );
+      const prevSnap = get().snapshot;
+      if (prevSnap) {
+        set({
+          snapshot: {
+            ...prevSnap,
+            auth: {
+              provider: "stellaria",
+              access_token: res.access_token,
+              user: res.user,
+            },
+          },
+          authenticated: true,
+          elyAuthenticated: false,
+          authModalOpen: false,
+          elyLoginBusy: false,
+          serverStatusText: "Аккаунт Stellaria",
+        });
+      }
+      await get().bootstrapApp();
+      get().showToast(`Добро пожаловать, ${res.user.username}! Аккаунт Stellaria создан`);
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      throw err;
+    }
+  },
+
+  startElyLogin: async () => {
+    if (!get().snapshot?.ely_configured) {
+      get().openAuthModal("ely", "login");
+      return;
+    }
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<ElyOAuthStartResponse>("/api/auth/ely/start", {
+        method: "POST",
+        json: { open_browser: true },
+      });
+      if (res.auth_url) {
+        get().showToast("Завершите вход в Ely.by в открывшемся окне браузера");
+      }
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      get().openAuthModal("ely", "login");
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  loginElyDirect: async (login, password, totpCode = "") => {
+    set({ elyLoginBusy: true });
+    try {
+      const res = await api<ElyDirectLoginResponse>("/api/auth/ely/login", {
+        method: "POST",
+        json: {
+          login: login.trim(),
+          password,
+          totp_code: totpCode.trim(),
+        },
+      });
+      const prevSnap = get().snapshot;
+      set({
+        snapshot: prevSnap
+          ? {
+              ...prevSnap,
+              auth: {
+                provider: "ely",
+                access_token: prevSnap.auth?.access_token || "ely",
+                client_token: prevSnap.auth?.client_token || "",
+                user: res.user,
+              },
+            }
+          : null,
+        authenticated: true,
+        elyAuthenticated: true,
+        elySkinUrl: res.textures?.skinUrl ?? null,
+        elyCapeUrl: res.textures?.capeUrl ?? null,
+        elySlim: !!res.textures?.slim,
+        authModalOpen: false,
+        elyLoginBusy: false,
+        serverStatusText: "Аккаунт Ely.by",
+      });
+      get().showToast(`Вы вошли как ${res.user.username} (Ely.by)`);
+      void Promise.all([get().loadModpacks(), get().loadRooms(), get().loadNews()]);
+    } catch (err) {
+      set({ elyLoginBusy: false });
+      throw err;
+    }
+  },
+
+  openElyBrowser: async (target) => {
+    try {
+      await api("/api/ely/open-browser", {
+        method: "POST",
+        json: { target, open_browser: true },
+      });
+      if (target === "register") {
+        get().showToast("Страница регистрации Ely.by открыта в браузере");
+      } else if (target === "skins") {
+        get().showToast("Каталог скинов Ely.by открыт в браузере");
+      } else if (target === "forgot") {
+        get().showToast("Восстановление пароля Ely.by открыто в браузере");
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshElySkin: async () => {
+    const user = get().snapshot?.auth?.user;
+    if (!get().elyAuthenticated || !user?.username) return;
+    await get().loadElyTextures(user.username);
+    get().showToast("Скин и плащ обновлены с Ely.by");
+  },
+
+  logout: async () => {
+    await api("/api/auth/logout", { method: "POST" });
+    const snap = get().snapshot;
+    set({
+      snapshot: snap ? { ...snap, auth: {} } : null,
+      authenticated: false,
+      elyAuthenticated: false,
+      elyLoginBusy: false,
+      elySkinUrl: null,
+      elyCapeUrl: null,
+      elySlim: false,
+      lobbyYaw: 0.35,
+      wardrobeYaw: 0.35,
+      pose: "idle",
+      activeView: "lobby",
+      consoleOpen: false,
+      newsModalItem: null,
+      serverStatusText: "Вход не выполнен",
+    });
+    get().showToast("Вы вышли из аккаунта · Персонаж сброшен к Steve");
+  },
+
+  loadModpacks: async () => {
+    try {
+      const data = await api<{ modpacks: ModpackSummary[] }>("/api/modpacks");
+      const packs = data.modpacks || [];
+      let selId = get().selectedPackId;
+      if (!packs.some((p) => p.id === selId)) {
+        selId = packs[0]?.id || "";
+      }
+      set({
+        modpacks: packs,
+        selectedPackId: selId,
+        serverStatusText: get().elyAuthenticated
+          ? "Аккаунт Ely.by"
+          : get().authenticated
+            ? "Аккаунт Stellaria"
+            : "Вход не выполнен",
+      });
+    } catch {
+      set({ serverStatusText: "Сервер оффлайн" });
+    }
+  },
+
+  selectPack: (packId) => {
+    try {
+      localStorage.setItem("stellaria_selected_pack", packId);
+    } catch {}
+    set({ selectedPackId: packId });
+  },
+
+  inspectModpack: async (packId) => {
+    set({
+      inspectedPackId: packId,
+      detailsLoading: true,
+      detailsError: null,
+    });
+    try {
+      const details = await api<ModpackDetails>(
+        `/api/modpacks/${packId}/details`
+      );
+      if (get().inspectedPackId === packId) {
+        set({
+          inspectedDetails: details,
+          detailsLoading: false,
+        });
+      }
+    } catch (err) {
+      set({
+        detailsLoading: false,
+        detailsError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  playPack: async (packId, quickJoinAddress = "") => {
+    if (!get().authenticated) {
+      get().openAuthModal("ely", "login");
+      get().showToast("Войдите в аккаунт Ely.by или Stellaria для запуска игры");
+      return;
+    }
+    get().selectPack(packId);
+    get().closeAllViews();
+    try {
+      await api(`/api/modpacks/${packId}/play`, {
+        method: "POST",
+        json: { quick_join_address: quickJoinAddress },
+      });
+      get().showToast("Запуск игры начат");
+      void get().loadModpacks();
+    } catch (err) {
+      get().showToast(
+        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  },
+
+  syncPack: async (packId) => {
+    try {
+      const res = await api<{ downloaded_count: number }>(
+        `/api/modpacks/${packId}/sync`,
+        { method: "POST" }
+      );
+      get().showToast(`Синхронизировано! Обновлено файлов: ${res.downloaded_count}`);
+      await get().loadModpacks();
+      if (get().inspectedPackId === packId && get().activeView === "modpacks") {
+        void get().inspectModpack(packId);
+      }
+    } catch (err) {
+      get().showToast(
+        `Ошибка синхронизации: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  },
+
+  stopGame: async () => {
+    await api("/api/game/stop", { method: "POST" });
+    get().showToast("Остановка игры...");
+  },
+
+  openPackFolder: async (slug) => {
+    await api(`/api/modpacks/${encodeURIComponent(slug)}/open-folder`, {
+      method: "POST",
+    });
+  },
+
+  clearConsoleLogs: () => {
+    const snap = get().snapshot;
+    if (!snap) return;
+    set({ snapshot: { ...snap, logs: [] } });
+  },
+
+  loadRooms: async () => {
+    try {
+      const data = await api<{ rooms: LanRoom[] }>("/api/rooms");
+      set({ rooms: data.rooms || [] });
+    } catch {
+      set({ rooms: [] });
+    }
+  },
+
+  startHosting: async ({ name, port, packId }) => {
+    const pack =
+      get().modpacks.find((p) => p.id === packId) ||
+      getSelectedPackFromState(get());
+    const finalName =
+      name.trim() || `Мир ${get().snapshot?.auth?.user?.username || "Игрока"}`;
+    try {
+      const res = await api<{ room: HostRoomState }>("/api/lan/host/start", {
+        method: "POST",
+        json: {
+          name: finalName,
+          port,
+          modpack_id: pack ? pack.id : "",
+          modpack_name: pack ? pack.name : "Сборка",
+          mc_version: pack ? pack.mc_version : "",
+        },
+      });
+      const snap = get().snapshot;
+      if (snap) {
+        set({ snapshot: { ...snap, host_room: res.room } });
+      }
+      get().showToast("Мир открыт для друзей!");
+      void get().loadRooms();
+    } catch (err) {
+      get().showToast(
+        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  },
+
+  stopHosting: async () => {
+    await api("/api/lan/host/stop", { method: "POST" });
+    const snap = get().snapshot;
+    if (snap) {
+      set({ snapshot: { ...snap, host_room: null } });
+    }
+    get().showToast("Доступ закрыт");
+    void get().loadRooms();
+  },
+
+  joinRoom: async (room) => {
+    try {
+      const res = await api<GuestRoomState>("/api/lan/join", {
+        method: "POST",
+        json: {
+          room_id: room.room_id,
+          name: room.name,
+          host_username: room.host_username,
+          modpack_id: room.modpack_id || "",
+        },
+      });
+      const snap = get().snapshot;
+      if (snap) {
+        set({ snapshot: { ...snap, guest_room: res } });
+      }
+      get().showToast(`Туннель готов: ${res.address}`);
+    } catch (err) {
+      get().showToast(
+        `Ошибка подключения: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  },
+
+  leaveRoom: async () => {
+    await api("/api/lan/leave", { method: "POST" });
+    const snap = get().snapshot;
+    if (snap) {
+      set({ snapshot: { ...snap, guest_room: null } });
+    }
+    get().showToast("Отключено от мира");
+  },
+
+  loadNews: async () => {
+    try {
+      const res = await api<{ news: NewsItem[] }>("/api/news");
+      set({ news: res.news || [] });
+    } catch {
+      set({ news: [] });
+    }
+  },
+
+  refreshSystemInfo: async () => {
+    try {
+      const info = await api<SystemInfo>("/api/system-info");
+      set({ systemInfo: info });
+    } catch {}
+  },
+
+  saveSettings: async (payload) => {
+    const snap = await api<LauncherSnapshot>("/api/settings", {
+      method: "PUT",
+      json: payload,
+    });
+    set({ snapshot: snap });
+    get().closeAllViews();
+    get().showToast("Настройки сохранены");
+  },
+
+  testServer: async (serverUrl) => {
+    try {
+      const res = await api<{ server_name?: string }>("/api/settings/test-server", {
+        method: "POST",
+        json: { server_url: serverUrl },
+      });
+      get().showToast(`Сервер «${res.server_name || "Stellaria"}» доступен`);
+      void get().refreshSystemInfo();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openDataDir: async () => {
+    await api("/api/settings/open-data-dir", { method: "POST" });
+  },
+
+  handleSseEvent: (msg) => {
+    const snap = get().snapshot;
+    if (!snap) return;
+
+    if (msg.type === "progress") {
+      set({
+        snapshot: {
+          ...snap,
+          progress: {
+            message: msg.data.message,
+            percent: msg.data.percent,
+          },
+        },
+      });
+    } else if (msg.type === "log") {
+      set({
+        snapshot: {
+          ...snap,
+          logs: [...(snap.logs || []), msg.data.line],
+        },
+      });
+    } else if (msg.type === "game_state") {
+      set({
+        snapshot: { ...snap, game_running: !!msg.data.running },
+      });
+    } else if (msg.type === "lan_port_detected") {
+      set({
+        snapshot: { ...snap, detected_lan_port: msg.data.port },
+      });
+      get().showToast(`Обнаружен локальный мир на порту ${msg.data.port}`);
+    } else if (msg.type === "lan_state") {
+      set({
+        snapshot: { ...snap, ...msg.data },
+      });
+    } else if (msg.type === "auth") {
+      const authData = (msg.data || {}) as AuthSession;
+      const isLoggedIn = !!(authData.access_token && authData.user);
+      const isEly =
+        isLoggedIn &&
+        (authData.provider === "ely" || authData.user?.provider === "ely");
+      set({
+        snapshot: { ...snap, auth: authData },
+        authenticated: isLoggedIn,
+        elyAuthenticated: isEly,
+        elyLoginBusy: false,
+        authModalOpen: false,
+        ...(isEly
+          ? { serverStatusText: "Аккаунт Ely.by" }
+          : {
+              serverStatusText: isLoggedIn ? "Аккаунт Stellaria" : "Вход не выполнен",
+              ...(isLoggedIn ? {} : { lobbyYaw: 0.35, wardrobeYaw: 0.35, pose: "idle" as const }),
+            }),
+      });
+      if (isLoggedIn && !isEly) {
+        get().applyStellariaSkin(authData.user);
+      } else if (!isLoggedIn) {
+        set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
+      }
+    } else if (msg.type === "ely_textures") {
+      const tex = msg.data?.textures;
+      set({
+        elySkinUrl: tex?.skinUrl ?? null,
+        elyCapeUrl: tex?.capeUrl ?? null,
+        elySlim: !!tex?.slim,
+        elyLoginBusy: false,
+      });
+      get().showToast(
+        tex?.skinUrl
+          ? "Вход через Ely.by выполнен · Скин загружен!"
+          : "Вход через Ely.by выполнен (стандартный скин Steve)"
+      );
+    }
+  },
+}));

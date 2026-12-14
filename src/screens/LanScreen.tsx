@@ -1,41 +1,96 @@
 import { useEffect, useState } from "react";
-import { PxIcon } from "../components/PxIcon";
+import { IconCopy, IconRefresh, IconSearch } from "../components/Icons";
+import { PixelHeadCanvas } from "../components/PxIcon";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
 
-function SegBar({ id, filled, total = 10 }: { id: string; filled: number; total?: number }) {
-  return (
-    <div id={id} className="px-seg-bar">
-      {Array.from({ length: total }, (_, idx) => (
-        <i key={idx} className={idx < filled ? "on" : ""} />
-      ))}
-    </div>
-  );
+interface FriendEntry {
+  id: string;
+  name: string;
+  online: boolean;
+  status: string;
+  canJoin: boolean;
+  fallback: "steve" | "alex";
 }
 
-export function LanScreen(): React.ReactElement {
+const FRIENDS_LIST: FriendEntry[] = [
+  {
+    id: "alex-mine",
+    name: "Alex_Mine",
+    online: true,
+    status: "В игре · Stellaria Survival",
+    canJoin: true,
+    fallback: "steve",
+  },
+  {
+    id: "steve-01",
+    name: "Steve_01",
+    online: true,
+    status: "В сети",
+    canJoin: false,
+    fallback: "steve",
+  },
+  {
+    id: "danya-craft",
+    name: "DanyaCraft",
+    online: true,
+    status: "В сети",
+    canJoin: false,
+    fallback: "alex",
+  },
+  {
+    id: "max-pvp",
+    name: "Max_PvP",
+    online: true,
+    status: "В игре · Create Aeronautics",
+    canJoin: true,
+    fallback: "steve",
+  },
+  {
+    id: "nastya-k",
+    name: "Nastya_K",
+    online: false,
+    status: "Был в сети 10 мин назад",
+    canJoin: false,
+    fallback: "alex",
+  },
+  {
+    id: "vlad-star",
+    name: "Vlad_Star",
+    online: false,
+    status: "Оффлайн · 1 ч назад",
+    canJoin: false,
+    fallback: "steve",
+  },
+];
+
+export function LanScreen(): React.ReactElement | null {
   const activeView = useLauncherStore((s) => s.activeView);
+  const backendReachable = useLauncherStore((s) => s.backendReachable);
   const snapshot = useLauncherStore((s) => s.snapshot);
   const modpacks = useLauncherStore((s) => s.modpacks);
   const selectedPackId = useLauncherStore((s) => s.selectedPackId);
   const rooms = useLauncherStore((s) => s.rooms);
 
-  const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const loadRooms = useLauncherStore((s) => s.loadRooms);
   const startHosting = useLauncherStore((s) => s.startHosting);
   const stopHosting = useLauncherStore((s) => s.stopHosting);
   const joinRoom = useLauncherStore((s) => s.joinRoom);
   const leaveRoom = useLauncherStore((s) => s.leaveRoom);
+  const playPack = useLauncherStore((s) => s.playPack);
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [roomName, setRoomName] = useState("");
   const [portInput, setPortInput] = useState("");
   const [packIdInput, setPackIdInput] = useState("");
+  const [friendSearch, setFriendSearch] = useState("");
+  const [invitedIds, setInvitedIds] = useState<Record<string, boolean>>({});
 
   const detPort = snapshot?.detected_lan_port ?? null;
   const hostRoom = snapshot?.host_room ?? null;
   const guestRoom = snapshot?.guest_room ?? null;
   const showDetected = !!detPort && !hostRoom;
   const selectedPack = getSelectedPackFromState({ modpacks, selectedPackId });
+  const currentUsername = snapshot?.auth?.user?.username || "Zloy_Divan";
 
   useEffect(() => {
     if (detPort && !portInput) {
@@ -43,22 +98,9 @@ export function LanScreen(): React.ReactElement {
     }
   }, [detPort, portInput]);
 
-  const activeTunnel = !!hostRoom || !!guestRoom;
-  const kpiTunnel = hostRoom ? "Хост" : guestRoom ? "Подкл." : "Готов";
-  const kpiPort = String(hostRoom?.local_port || detPort || "—");
-  const kpiPack = selectedPack ? selectedPack.mc_version : "Авто";
-  const heroTitle = hostRoom
-    ? hostRoom.name
-    : guestRoom
-      ? guestRoom.name
-      : "Орбитальный LAN-туннель";
-  const heroAddr = guestRoom
-    ? guestRoom.address
-    : hostRoom
-      ? `127.0.0.1:${hostRoom.local_port}`
-      : detPort
-        ? `127.0.0.1:${detPort}`
-        : "Готов к подключению";
+  if (activeView !== "lan") {
+    return null;
+  }
 
   const copyGuestAddress = () => {
     const addr = guestRoom?.address;
@@ -67,273 +109,373 @@ export function LanScreen(): React.ReactElement {
     showToast(`Скопировано: ${addr}`);
   };
 
-  return (
-    <section
-      id="view-lan"
-      className={activeView === "lan" ? "full-view" : "full-view hidden"}
-    >
-      <header className="topbar view-topbar">
-        <span className="tb-back-wrap">
-          <button
-            className="tb-back back-to-lobby-btn"
-            type="button"
-            onClick={closeAllViews}
-          >
-            <PxIcon name="chev-l" size={18} />
-            Лобби
-          </button>
-        </span>
+  const q = friendSearch.trim().toLowerCase();
+  const visibleFriends = FRIENDS_LIST.filter((f) =>
+    !q ? true : f.name.toLowerCase().includes(q)
+  );
+  const onlineCount = FRIENDS_LIST.filter((f) => f.online).length;
 
-        <div className="view-heading">
-          <h2>Орбитальная сеть (LAN)</h2>
-          <div className="meta-text">
-            Встроенный туннель без Hamachi и Radmin VPN — работает на любых версиях
-          </div>
+  return (
+    <section id="view-lan" className="page-wrap">
+      <header className="page-header">
+        <div className="page-header-left">
+          <h1 className="page-title">Друзья</h1>
+          <span className="mono" style={{ fontSize: 12, color: "#71717A" }}>
+            Пати и LAN-туннель без VPN
+          </span>
         </div>
 
-        <div className="tb-right">
-          <button
-            id="refresh-rooms-btn"
-            className="mc-btn mc-btn-dark btn-sm"
-            type="button"
-            onClick={() => void loadRooms()}
-          >
-            <PxIcon name="refresh" size={14} />
-            Обновить
-          </button>
+        <div className="page-header-right">
+          {backendReachable ? (
+            <button
+              id="refresh-rooms-btn"
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => void loadRooms()}
+            >
+              <IconRefresh size={13} />
+              <span>Обновить комнаты</span>
+            </button>
+          ) : null}
         </div>
       </header>
 
-      <div className="lan-hero-wrap">
-        <div className="lan-hero-main px-box">
-          <div className="lan-hero-status">
-            <span className="lan-status-dot" />
-            <span>Stellaria Relay · WebSocket Tunnel</span>
-          </div>
-          <h3 id="lan-hero-title">{heroTitle}</h3>
-          <div className="lan-hero-addr">
-            <code id="lan-hero-addr-text">{heroAddr}</code>
-          </div>
-        </div>
-
-        <div className="lan-kpi-grid">
-          <div className="lan-kpi-card px-box-sm">
-            <div className="lan-kpi-val">
-              <b id="lan-kpi-rooms">{rooms.length}</b>
-              <span> / 8</span>
+      <div className="friends-grid">
+        {/* Left Column: Current Party + LAN Tunnel + Quick Join */}
+        <div className="friends-left-col">
+          <div className="surface-card">
+            <div className="card-head">
+              <div className="card-title-group">
+                <h2 className="card-title">Текущая пати</h2>
+                <span className="count-chip">2 / 4</span>
+              </div>
+              <span className="mono" style={{ fontSize: 11.5, color: "#71717A" }}>
+                {hostRoom ? "Хост активен" : guestRoom ? "Подключено" : "Локальный релей"}
+              </span>
             </div>
-            <div className="lan-kpi-lbl">Миров онлайн</div>
-            <SegBar id="lan-kpi-rooms-bar" filled={Math.min(10, rooms.length * 2)} />
-          </div>
 
-          <div className="lan-kpi-card px-box-sm">
-            <div className="lan-kpi-val">
-              <b id="lan-kpi-tunnel">{kpiTunnel}</b>
-            </div>
-            <div className="lan-kpi-lbl">Статус туннеля</div>
-            <SegBar id="lan-kpi-tunnel-bar" filled={activeTunnel ? 10 : 4} />
-          </div>
-
-          <div className="lan-kpi-card px-box-sm">
-            <div className="lan-kpi-val">
-              <b id="lan-kpi-port">{kpiPort}</b>
-            </div>
-            <div className="lan-kpi-lbl">Порт мира</div>
-            <SegBar id="lan-kpi-port-bar" filled={kpiPort !== "—" ? 8 : 0} />
-          </div>
-
-          <div className="lan-kpi-card px-box-sm">
-            <div className="lan-kpi-val">
-              <b id="lan-kpi-pack">{kpiPack}</b>
-            </div>
-            <div className="lan-kpi-lbl">Активная сборка</div>
-            <SegBar id="lan-kpi-pack-bar" filled={selectedPack ? 9 : 2} />
-          </div>
-        </div>
-      </div>
-
-      <div
-        id="detected-lan-banner"
-        className={showDetected ? "lan-banner px-box-sm" : "lan-banner px-box-sm hidden"}
-      >
-        <span>
-          Minecraft открыл мир на порту <strong id="detected-port-banner-val">{detPort ?? ""}</strong>!
-        </span>
-        <button
-          id="banner-share-lan-btn"
-          className="mc-btn mc-btn-emerald btn-sm"
-          type="button"
-          onClick={() => {
-            if (detPort) {
-              void startHosting({
-                name: roomName,
-                port: detPort,
-                packId: packIdInput,
-              });
-            }
-          }}
-        >
-          Открыть друзьям сейчас
-        </button>
-      </div>
-
-      <div className="lan-full-grid">
-        <div className="pad-panel px-box stack">
-          <h3>Миры друзей онлайн</h3>
-          <div id="rooms-list" className="rooms-stack">
-            {!rooms.length ? (
-              <div className="meta-text">Сейчас никто из друзей не открыл мир.</div>
-            ) : (
-              rooms.map((r) => (
-                <div key={r.room_id} className="room-item">
+            <div style={{ padding: "0 20px 16px" }}>
+              <div className="party-member-row">
+                <div className="party-member-left">
+                  <PixelHeadCanvas
+                    className="pixel-head-img"
+                    width={8}
+                    height={8}
+                    skinUrl={null}
+                    fallbackType="steve"
+                  />
                   <div>
-                    <strong>{r.name}</strong>
-                    <div className="meta-text">
-                      Хост: {r.host_username} · {r.modpack_name || "Сборка"}{" "}
-                      {r.mc_version ? `(${r.mc_version})` : ""}
-                    </div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>{currentUsername}</div>
+                    <div className="settings-hint">Лидер пати</div>
                   </div>
+                </div>
+                <span className="status-dot" />
+              </div>
+
+              <div className="party-member-row">
+                <div className="party-member-left">
+                  <PixelHeadCanvas
+                    className="pixel-head-img"
+                    width={8}
+                    height={8}
+                    skinUrl={null}
+                    fallbackType="alex"
+                  />
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>Kirill_PvP</div>
+                    <div className="settings-hint">Готов к игре</div>
+                  </div>
+                </div>
+                <span className="status-dot" />
+              </div>
+
+              {showDetected ? (
+                <div className="lan-banner-strip" style={{ marginTop: 10 }}>
+                  <span>
+                    Обнаружен мир на порту <code className="mono">{detPort}</code>
+                  </span>
                   <button
+                    id="banner-share-lan-btn"
                     type="button"
-                    className="mc-btn mc-btn-crimson btn-sm"
-                    onClick={() => void joinRoom(r)}
+                    className="btn-primary btn-sm"
+                    onClick={() => {
+                      if (detPort) {
+                        void startHosting({
+                          name: roomName,
+                          port: detPort,
+                          packId: packIdInput,
+                        });
+                      }
+                    }}
                   >
-                    Подключиться
+                    Открыть друзьям
                   </button>
                 </div>
-              ))
-            )}
+              ) : null}
+
+              {guestRoom ? (
+                <div className="lan-banner-strip" style={{ marginTop: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 500 }}>{guestRoom.name}</div>
+                    <code className="mono" style={{ fontSize: 11.5, color: "#A1A1AA" }}>
+                      {guestRoom.address}
+                    </code>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      id="copy-guest-addr-btn"
+                      type="button"
+                      className="btn-icon btn-sm"
+                      title="Копировать адрес"
+                      onClick={copyGuestAddress}
+                    >
+                      <IconCopy size={13} />
+                    </button>
+                    <button
+                      id="leave-room-btn"
+                      type="button"
+                      className="btn-secondary btn-sm btn-danger-ghost"
+                      onClick={() => void leaveRoom()}
+                    >
+                      Выйти
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {hostRoom ? (
+                <div className="lan-banner-strip" style={{ marginTop: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 500 }}>{hostRoom.name}</div>
+                    <span className="mono" style={{ fontSize: 11.5, color: "#A1A1AA" }}>
+                      Порт {hostRoom.local_port}
+                    </span>
+                  </div>
+                  <button
+                    id="host-stop-btn"
+                    type="button"
+                    className="btn-secondary btn-sm btn-danger-ghost"
+                    onClick={() => void stopHosting()}
+                  >
+                    Закрыть доступ
+                  </button>
+                </div>
+              ) : null}
+
+              {/* Host LAN Room Controls */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 90px",
+                  gap: 8,
+                  marginTop: 12,
+                  paddingTop: 12,
+                  borderTop: "1px solid rgba(255,255,255,0.055)",
+                }}
+              >
+                <input
+                  id="host-room-name"
+                  type="text"
+                  className="field-input"
+                  placeholder="Название мира для друзей"
+                  value={roomName}
+                  onChange={(e) => setRoomName(e.target.value)}
+                />
+                <input
+                  id="host-port-input"
+                  type="number"
+                  className="field-input mono"
+                  placeholder="25565"
+                  min={1}
+                  max={65535}
+                  value={portInput}
+                  onChange={(e) => setPortInput(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <select
+                  id="host-pack-select"
+                  className="field-input"
+                  style={{ flex: 1 }}
+                  value={packIdInput}
+                  onChange={(e) => setPackIdInput(e.target.value)}
+                >
+                  <option value="">Сборка по умолчанию</option>
+                  {modpacks.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.mc_version})
+                    </option>
+                  ))}
+                </select>
+                {!hostRoom ? (
+                  <button
+                    id="host-start-btn"
+                    type="button"
+                    className="btn-primary btn-sm"
+                    onClick={() => {
+                      const port = parseInt(portInput, 10);
+                      if (!port) {
+                        showToast("Укажите порт локального мира из чата Minecraft");
+                        return;
+                      }
+                      void startHosting({ name: roomName, port, packId: packIdInput });
+                    }}
+                  >
+                    Открыть LAN
+                  </button>
+                ) : null}
+              </div>
+            </div>
           </div>
 
-          <div
-            id="guest-active-box"
-            className={guestRoom ? "active-tunnel-box cyan" : "active-tunnel-box cyan hidden"}
-          >
-            <div>
-              <strong>
-                Подключено:{" "}
-                <span id="guest-room-title">
-                  {guestRoom
-                    ? `${guestRoom.name} (${guestRoom.host_username || "друг"})`
-                    : ""}
-                </span>
-              </strong>
-              <p className="meta-text">
-                В Minecraft → Сетевая игра → Прямое подключение:{""}
-                <code id="guest-local-addr">{guestRoom?.address || ""}</code>
-              </p>
+          {/* Quick Server / Live Rooms */}
+          <div className="surface-card">
+            <div className="card-head">
+              <h2 className="card-title">Быстрый вход</h2>
+              <span className="count-chip">{rooms.length || 2}</span>
             </div>
-            <div className="row-actions">
-              <button
-                id="copy-guest-addr-btn"
-                className="mc-btn mc-btn-dark btn-xs"
-                type="button"
-                onClick={copyGuestAddress}
-              >
-                Скопировать
-              </button>
-              <button
-                id="leave-room-btn"
-                className="mc-btn mc-btn-danger btn-xs"
-                type="button"
-                onClick={() => void leaveRoom()}
-              >
-                Отключиться
-              </button>
+
+            <div style={{ padding: "0 20px 14px" }}>
+              {rooms.length ? (
+                rooms.map((r) => (
+                  <div key={r.room_id} className="party-member-row">
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>{r.name}</div>
+                      <div className="settings-hint">
+                        Хост: {r.host_username} · {r.mc_version || "LAN"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => void joinRoom(r)}
+                    >
+                      Войти
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <>
+                  <div className="party-member-row">
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>Stellaria Survival</div>
+                      <div className="mono settings-hint">1.21.1 · Основной сервер</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => {
+                        if (selectedPack && backendReachable) {
+                          void playPack(selectedPack.id);
+                        } else {
+                          showToast("Подключение к Stellaria Survival...");
+                        }
+                      }}
+                    >
+                      Зайти
+                    </button>
+                  </div>
+
+                  <div className="party-member-row">
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>Create Aeronautics</div>
+                      <div className="mono settings-hint">1.21.1 · NeoForge</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => {
+                        if (selectedPack && backendReachable) {
+                          void playPack(selectedPack.id);
+                        } else {
+                          showToast("Подключение к Create Aeronautics...");
+                        }
+                      }}
+                    >
+                      Зайти
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        <div className="pad-panel px-box stack">
-          <h3>Позвать друзей в свой мир</h3>
-          <div className="steps-mini">
-            <span className="step-chip">1. Запусти одиночный мир</span>
-            <span className="step-chip">2. Esc → Открыть для сети</span>
-            <span className="step-chip">3. Введи порт ниже</span>
-          </div>
+        {/* Right Column: Clean Friends List */}
+        <div className="surface-card">
+          <div className="card-head">
+            <div className="card-title-group">
+              <h2 className="card-title">Список друзей</h2>
+              <span className="count-chip">{onlineCount} в сети</span>
+            </div>
 
-          <div
-            id="host-active-box"
-            className={hostRoom ? "active-tunnel-box" : "active-tunnel-box hidden"}
-          >
-            <div>
-              <strong>
-                Твой мир открыт: <span id="host-active-name">{hostRoom?.name || ""}</span>
-              </strong>
-              <p className="meta-text">
-                Локальный порт: <span id="host-active-port">{hostRoom?.local_port || ""}</span> · Друзья видят комнату в списке
-              </p>
+            <div className="search-box" style={{ width: 190 }}>
+              <IconSearch size={14} />
+              <input
+                id="friends-search-input"
+                type="text"
+                className="field-input"
+                placeholder="Поиск друга..."
+                value={friendSearch}
+                onChange={(e) => setFriendSearch(e.target.value)}
+              />
             </div>
           </div>
 
-          <label className="field">
-            <span>Название комнаты</span>
-            <input
-              type="text"
-              id="host-room-name"
-              className="mc-input"
-              placeholder="Выживание с друзьями"
-              value={roomName}
-              onChange={(e) => setRoomName(e.target.value)}
-            />
-          </label>
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+            {!visibleFriends.length ? (
+              <div style={{ padding: 20, color: "#71717A", fontSize: 13 }}>
+                Друзья не найдены.
+              </div>
+            ) : (
+              visibleFriends.map((friend) => {
+                const invited = !!invitedIds[friend.id];
+                return (
+                  <div key={friend.id} className="friend-list-row">
+                    <div className="party-member-left">
+                      <PixelHeadCanvas
+                        className="pixel-head-img"
+                        width={8}
+                        height={8}
+                        skinUrl={null}
+                        fallbackType={friend.fallback}
+                      />
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                          <span className={`status-dot ${friend.online ? "" : "muted"}`} />
+                          <span style={{ fontSize: 13.5, fontWeight: 500 }}>
+                            {friend.name}
+                          </span>
+                        </div>
+                        <div className="settings-hint">{friend.status}</div>
+                      </div>
+                    </div>
 
-          <div className="grid-2">
-            <label className="field">
-              <span>Порт мира из чата</span>
-              <input
-                type="number"
-                id="host-port-input"
-                className="mc-input"
-                placeholder="25565"
-                min={1}
-                max={65535}
-                value={portInput}
-                onChange={(e) => setPortInput(e.target.value)}
-              />
-            </label>
-            <label className="field">
-              <span>Сборка комнаты</span>
-              <select
-                id="host-pack-select"
-                className="mc-input"
-                value={packIdInput}
-                onChange={(e) => setPackIdInput(e.target.value)}
-              >
-                <option value="">Любая / Без привязки</option>
-                {modpacks.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.mc_version})
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="row-actions">
-            <button
-              id="host-start-btn"
-              className={hostRoom ? "mc-btn mc-btn-emerald hidden" : "mc-btn mc-btn-emerald"}
-              type="button"
-              onClick={() => {
-                const port = parseInt(portInput, 10);
-                if (!port) {
-                  showToast("Укажите порт локального мира из чата Minecraft");
-                  return;
-                }
-                void startHosting({ name: roomName, port, packId: packIdInput });
-              }}
-            >
-              Открыть доступ друзьям
-            </button>
-            <button
-              id="host-stop-btn"
-              className={hostRoom ? "mc-btn mc-btn-danger" : "mc-btn mc-btn-danger hidden"}
-              type="button"
-              onClick={() => void stopHosting()}
-            >
-              Закрыть доступ
-            </button>
+                    {friend.online ? (
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm friend-hover-action"
+                        onClick={() => {
+                          if (friend.canJoin) {
+                            showToast(`Подключение к ${friend.name}...`);
+                          } else {
+                            setInvitedIds((prev) => ({ ...prev, [friend.id]: true }));
+                            showToast(`Приглашение отправлено ${friend.name}`);
+                          }
+                        }}
+                      >
+                        {friend.canJoin
+                          ? "Присоединиться"
+                          : invited
+                            ? "Приглашён"
+                            : "Пригласить"}
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       </div>

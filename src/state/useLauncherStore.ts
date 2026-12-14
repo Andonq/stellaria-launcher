@@ -23,17 +23,29 @@ import type {
   UserProfile,
 } from "../types/api";
 
-const POSE_ORDER: CharacterPose[] = ["idle", "hero", "walk", "wave"];
+const HOME_POSE_ORDER: CharacterPose[] = ["idle", "walk", "run", "fly"];
+
+export const HOME_POSE_LABELS: Record<CharacterPose, string> = {
+  idle: "Стойка",
+  walk: "Ходьба",
+  run: "Бег",
+  fly: "Полёт",
+  hero: "Танец",
+  wave: "Привет",
+};
 
 export const POSE_LABELS: Record<CharacterPose, string> = {
   idle: "✦ Покой",
-  hero: "✦ Танец",
   walk: "✦ Ходьба",
+  run: "✦ Бег",
+  fly: "✦ Полёт",
+  hero: "✦ Танец",
   wave: "✦ Привет",
 };
 
 interface LauncherStoreState {
   bootstrapped: boolean;
+  backendReachable: boolean;
   authenticated: boolean;
   elyAuthenticated: boolean;
   elyLoginBusy: boolean;
@@ -83,6 +95,7 @@ interface LauncherStoreState {
 
   setPose: (pose: CharacterPose) => void;
   cyclePose: () => void;
+  stepPose: (dir: 1 | -1) => void;
   toggleWardrobeBack: () => void;
 
   bootstrapApp: () => Promise<void>;
@@ -166,6 +179,7 @@ export function getSelectedPackFromState(state: {
 
 export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   bootstrapped: false,
+  backendReachable: true,
   authenticated: false,
   elyAuthenticated: false,
   elyLoginBusy: false,
@@ -177,7 +191,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   authInitialMode: "login",
 
   activeView: "lobby",
-  activeTileId: "tile-modpacks",
+  activeTileId: "",
   modpacksMode: "library",
 
   consoleOpen: false,
@@ -213,7 +227,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   setActiveView: (view, tileId) => {
     set({
       activeView: view,
-      activeTileId: tileId ?? (view === "lobby" ? "tile-modpacks" : get().activeTileId),
+      activeTileId: tileId ?? (view === "lobby" ? "" : get().activeTileId),
       consoleOpen: false,
       newsModalItem: null,
     });
@@ -222,7 +236,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   closeAllViews: () => {
     set({
       activeView: "lobby",
-      activeTileId: "tile-modpacks",
+      activeTileId: "",
       consoleOpen: false,
       newsModalItem: null,
     });
@@ -260,18 +274,29 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     const yawPatch =
       pose === "idle"
         ? { lobbyYaw: 0.35, wardrobeYaw: 0.35 }
-        : pose === "hero"
-          ? { lobbyYaw: 0.46, wardrobeYaw: 0.46 }
-          : pose === "walk"
-            ? { lobbyYaw: -0.35, wardrobeYaw: -0.35 }
-            : { lobbyYaw: 0.28, wardrobeYaw: 0.28 };
+        : pose === "walk"
+          ? { lobbyYaw: -0.35, wardrobeYaw: -0.35 }
+          : pose === "run"
+            ? { lobbyYaw: 0.38, wardrobeYaw: 0.38 }
+            : pose === "fly"
+              ? { lobbyYaw: 0.42, wardrobeYaw: 0.42 }
+              : pose === "hero"
+                ? { lobbyYaw: 0.46, wardrobeYaw: 0.46 }
+                : { lobbyYaw: 0.28, wardrobeYaw: 0.28 };
     set({ pose, ...yawPatch });
   },
 
   cyclePose: () => {
+    get().stepPose(1);
+  },
+
+  stepPose: (dir) => {
     const cur = get().pose;
-    const idx = (POSE_ORDER.indexOf(cur) + 1) % POSE_ORDER.length;
-    const next = POSE_ORDER[idx] ?? "idle";
+    const curIdx = HOME_POSE_ORDER.indexOf(cur);
+    const len = HOME_POSE_ORDER.length;
+    const baseIdx = curIdx >= 0 ? curIdx : 0;
+    const nextIdx = (baseIdx + dir + len) % len;
+    const next = HOME_POSE_ORDER[nextIdx] ?? "idle";
     get().setPose(next);
   },
 
@@ -312,10 +337,22 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   },
 
   bootstrapApp: async () => {
-    const snap = await api<LauncherSnapshot>("/api/state");
+    let snap: LauncherSnapshot;
+    try {
+      snap = await api<LauncherSnapshot>("/api/state");
+    } catch {
+      set({
+        bootstrapped: true,
+        backendReachable: false,
+        serverStatusText: "Локальный предпросмотр",
+      });
+      return;
+    }
+
     if (!snap.auth || !snap.auth.access_token || !snap.auth.user) {
       set({
         snapshot: snap,
+        backendReachable: true,
         authenticated: false,
         elyAuthenticated: false,
         elySkinUrl: null,
@@ -339,6 +376,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     } catch {
       set({
         snapshot: snap,
+        backendReachable: true,
         authenticated: false,
         elyAuthenticated: false,
         elySkinUrl: null,
@@ -353,6 +391,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
     set({
       snapshot: snap,
+      backendReachable: true,
       authenticated: true,
       elyAuthenticated: isEly,
       bootstrapped: true,

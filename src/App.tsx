@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { AppShell } from "./components/AppShell";
 import { CosmicPixelField } from "./components/CosmicPixelField";
 import { PxSprite } from "./components/PxIcon";
-import { Titlebar } from "./components/Titlebar";
 import { Toast } from "./components/Toast";
 import { ConsoleModal } from "./modals/ConsoleModal";
 import { NewsModal } from "./modals/NewsModal";
@@ -15,27 +15,41 @@ import { WardrobeScreen } from "./screens/WardrobeScreen";
 import { useLauncherStore } from "./state/useLauncherStore";
 import type { LauncherSseEvent } from "./types/api";
 
+function shouldSkipIntro(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get("skipIntro") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export default function App(): React.ReactElement {
   const bootstrapApp = useLauncherStore((s) => s.bootstrapApp);
+  const bootstrapped = useLauncherStore((s) => s.bootstrapped);
+  const backendReachable = useLauncherStore((s) => s.backendReachable);
   const authenticated = useLauncherStore((s) => s.authenticated);
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const handleSseEvent = useLauncherStore((s) => s.handleSseEvent);
 
-  // Стартовая анимация: показываем заставку с падающей звездой.
-  const [introDone, setIntroDone] = useState(false);
+  const [introDone, setIntroDone] = useState<boolean>(() => shouldSkipIntro());
   const introTimer = useRef(0);
+  const autoOpenedAuthRef = useRef(false);
 
   useEffect(() => {
-    // Пре-грев: открываем регистрацию заранее (пока заставка ещё непрозрачная),
-    // чтобы космический фон был уже отрисован к началу фейда — без мини-задержки.
+    if (introDone) return;
     const prewarmTimer = window.setTimeout(() => {
       const st = useLauncherStore.getState();
-      if (st.bootstrapped && !st.authenticated) st.openAuthModal("ely", "register");
+      if (st.bootstrapped && st.backendReachable && !st.authenticated && !autoOpenedAuthRef.current) {
+        autoOpenedAuthRef.current = true;
+        st.openAuthModal("ely", "register");
+      }
     }, 1200);
-    // Если bootstrap затянулся — открываем ровно в момент начала фейда (2.4с).
     const openTimer = window.setTimeout(() => {
       const st = useLauncherStore.getState();
-      if (!st.authenticated) st.openAuthModal("ely", "register");
+      if (st.bootstrapped && st.backendReachable && !st.authenticated && !autoOpenedAuthRef.current) {
+        autoOpenedAuthRef.current = true;
+        st.openAuthModal("ely", "register");
+      }
     }, 2400);
     introTimer.current = window.setTimeout(() => setIntroDone(true), 2850);
     return () => {
@@ -43,27 +57,33 @@ export default function App(): React.ReactElement {
       window.clearTimeout(openTimer);
       window.clearTimeout(introTimer.current);
     };
-  }, []);
+  }, [introDone]);
 
   useEffect(() => {
     void bootstrapApp();
   }, [bootstrapApp]);
 
-  // После заставки и после выхода из аккаунта: если не авторизован —
-  // возвращаемся на экран регистрации (закрыть его до входа нельзя).
   useEffect(() => {
-    if (introDone && !authenticated) {
+    if (
+      introDone &&
+      bootstrapped &&
+      backendReachable &&
+      !authenticated &&
+      !autoOpenedAuthRef.current
+    ) {
+      autoOpenedAuthRef.current = true;
       useLauncherStore.getState().openAuthModal("ely", "register");
     }
-  }, [introDone, authenticated]);
+  }, [introDone, bootstrapped, backendReachable, authenticated]);
 
-  // Keep local launcher heartbeat alive while window is open
+  // Keep local launcher heartbeat alive while window is open (only when backend is reachable)
   useEffect(() => {
+    if (!bootstrapped || !backendReachable) return;
     const id = window.setInterval(() => {
       fetch("/api/launcher-ping").catch(() => {});
     }, 3000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [bootstrapped, backendReachable]);
 
   // Global Escape key closes views & modals
   useEffect(() => {
@@ -74,8 +94,9 @@ export default function App(): React.ReactElement {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeAllViews]);
 
-  // Subscribe to Rust backend SSE event stream unconditionally (needed for OAuth callbacks too)
+  // Subscribe to Rust backend SSE event stream unconditionally when backend is reachable
   useEffect(() => {
+    if (!bootstrapped || !backendReachable) return;
     const es = new EventSource("/api/events");
     es.onmessage = (ev: MessageEvent<string>) => {
       try {
@@ -86,20 +107,21 @@ export default function App(): React.ReactElement {
     return () => {
       es.close();
     };
-  }, [handleSseEvent]);
+  }, [bootstrapped, backendReachable, handleSseEvent]);
 
   return (
     <>
       <PxSprite />
       <CosmicPixelField />
       {!introDone ? <IntroSplash /> : null}
-      <Titlebar />
+      <AppShell>
+        <LobbyScreen />
+        <WardrobeScreen />
+        <ModpacksScreen />
+        <LanScreen />
+        <SettingsScreen />
+      </AppShell>
       <AuthScreen />
-      <LobbyScreen />
-      <WardrobeScreen />
-      <ModpacksScreen />
-      <LanScreen />
-      <SettingsScreen />
       <NewsModal />
       <ConsoleModal />
       <Toast />

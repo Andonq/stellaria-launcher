@@ -1,5 +1,5 @@
 export type SkinModel = "classic" | "slim";
-export type CharacterPose = "idle" | "hero" | "walk" | "wave";
+export type CharacterPose = "idle" | "walk" | "run" | "fly" | "hero" | "wave";
 export type ActiveView = "lobby" | "skin" | "modpacks" | "lan" | "settings";
 export type ModpacksMode = "library" | "mods";
 export type AuthMode = "login" | "register";
