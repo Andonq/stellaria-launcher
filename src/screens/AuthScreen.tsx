@@ -5,7 +5,6 @@ import { useLauncherStore } from "../state/useLauncherStore";
 import type { AuthMode, AuthProviderTab } from "../types/api";
 
 export function AuthScreen(): React.ReactElement {
-  const authenticated = useLauncherStore((s) => s.authenticated);
   const authModalOpen = useLauncherStore((s) => s.authModalOpen);
   const authProviderTab = useLauncherStore((s) => s.authProviderTab);
   const authInitialMode = useLauncherStore((s) => s.authInitialMode);
@@ -52,7 +51,7 @@ export function AuthScreen(): React.ReactElement {
     }
   }, [authModalOpen, authProviderTab, authInitialMode]);
 
-  const showOverlay = authModalOpen && !authenticated;
+  const showOverlay = authModalOpen;
   const isReg = mode === "register";
 
   const handleElySubmit = async (e: FormEvent) => {

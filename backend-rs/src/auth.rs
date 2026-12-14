@@ -76,6 +76,7 @@ pub fn user_public(u: &UserRow) -> serde_json::Value {
         "skin_url": u.skin_hash.as_ref().map(|h| format!("/textures/{h}.png")),
         "cape_hash": u.cape_hash,
         "cape_url": u.cape_hash.as_ref().map(|h| format!("/textures/{h}.png")),
+        "provider": u.provider,
         "created_at": u.created_at,
     })
 }

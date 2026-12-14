@@ -79,6 +79,18 @@ pub fn install_local_version<F>(base: &Path, version: &str, progress_cb: F) -> R
 where
     F: Fn(&str, u64) + Send + 'static,
 {
+    install_local_version_inner(base, version, &progress_cb)
+}
+
+/// Негенеричное тело [`install_local_version`]: выделено, чтобы
+/// `ensure_version_installed_in` мог звать его без цикла generic-инстанциаций
+/// (`ensure_version_installed_in` → `install_local_version` →
+/// `ensure_version_installed_in` — rustc упирается в recursion limit).
+fn install_local_version_inner(
+    base: &Path,
+    version: &str,
+    progress_cb: &dyn Fn(&str, u64),
+) -> Result<()> {
     let json_path = version_json_path(base, version);
     let raw: Value = match fs::read_to_string(&json_path) {
         Ok(s) => serde_json::from_str(&s)?,
@@ -142,7 +154,12 @@ where
     F: Fn(&str, u64) + Send + 'static,
 {
     if is_version_valid(&base, version) {
-        return Ok(());
+        // Зеркало ветки `do_version_install` при `is_version_valid == True`:
+        // json версии уже локален, но библиотеки, ассеты и нативы должны быть
+        // проверены/установлены по нему (идемпотентно, с sha1-проверками) —
+        // иначе прерванная установка (json/jar есть, библиотек нет) никогда
+        // не завершится и игра упадёт с `NoClassDefFoundError` (см. LWJGL).
+        return install_local_version_inner(base, version, &progress_cb);
     }
 
     progress_cb(&format!("Загружаю метаданные версии {version}..."), 0);

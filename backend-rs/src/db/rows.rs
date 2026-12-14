@@ -13,6 +13,7 @@ pub struct UserRow {
     pub skin_hash: Option<String>,
     pub skin_model: String,
     pub cape_hash: Option<String>,
+    pub provider: String,
     pub created_at: String,
 }
 
@@ -28,6 +29,11 @@ impl UserRow {
             skin_hash: row.get("skin_hash")?,
             skin_model: row.get("skin_model")?,
             cape_hash: row.get("cape_hash")?,
+            provider: row
+                .get::<_, Option<String>>("provider")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "stellaria".to_string()),
             created_at: row.get("created_at")?,
         })
     }

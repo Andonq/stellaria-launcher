@@ -777,6 +777,21 @@ async fn auth_me(
                 if let Value::Object(ref mut m) = user {
                     m.entry("provider").or_insert_with(|| json!("ely"));
                 }
+                // Само-восстановление: при каждой валидной сессии зеркалируем
+                // аккаунт в users, иначе он не появится в админ-панели.
+                let uname = user
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let uuid = user
+                    .get("uuid")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !uname.is_empty() {
+                    spawn_ely_sync(&rt, &uname, &uuid);
+                }
                 return Ok(Json(json!({ "provider": "ely", "user": user })));
             }
             match ely::refresh_yggdrasil(&client, &ep, &bearer, &snap.auth.client_token).await {
@@ -794,6 +809,7 @@ async fn auth_me(
                         &sess.client_token,
                         user.clone(),
                     );
+                    spawn_ely_sync(&rt, &sess.username, &sess.uuid);
                     return Ok(Json(json!({ "provider": "ely", "user": user })));
                 }
                 Err(e) => {
@@ -823,6 +839,7 @@ async fn auth_me(
                 }
                 let cfg = rt.cfg_snapshot();
                 config::save_config(&cfg);
+                spawn_ely_sync(&rt, &info.username, &info.uuid);
                 return Ok(Json(json!({ "provider": "ely", "user": user })));
             }
             Err(e) => {
@@ -858,6 +875,7 @@ async fn auth_me(
                                     "",
                                     user.clone(),
                                 );
+                                spawn_ely_sync(&rt, &info.username, &info.uuid);
                                 return Ok(Json(json!({ "provider": "ely", "user": user })));
                             }
                         }
@@ -1062,6 +1080,7 @@ async fn ely_oauth_callback(
         "provider": "ely",
     });
     rt.persist_auth_provider("ely", &tok.access_token, &tok.refresh_token, "", user.clone());
+    spawn_ely_sync(&rt, &info.username, &info.uuid);
 
     let textures = ely::fetch_textures_as_data_urls(&client, &ep, &info.username).await;
     rt.emit(
@@ -1157,6 +1176,7 @@ async fn ely_direct_login(
         &sess.client_token,
         user.clone(),
     );
+    spawn_ely_sync(&rt, &sess.username, &sess.uuid);
 
     let textures = ely::fetch_textures_as_data_urls(&client, &ep, &sess.username).await;
     rt.emit(
@@ -1184,6 +1204,28 @@ struct ElyOpenBrowserBody {
     target: String,
     #[serde(default = "default_true_flag")]
     open_browser: bool,
+}
+
+/// Лучший-effort синхронизация Ely-аккаунта с сервером Stellaria
+/// (аккаунт появляется в админ-панели; ошибки не мешают входу).
+fn spawn_ely_sync(rt: &Arc<LauncherRuntime>, username: &str, uuid: &str) {
+    let user = username.to_string();
+    let uid = uuid.to_string();
+    let rt = rt.clone(); // Arc для 'static-спавна
+    let api = {
+        let cfg = rt.cfg_snapshot();
+        StellariaApiClient::new(&cfg.server_url, &cfg.auth.access_token)
+    };
+    tokio::spawn(async move {
+        if let Err(e) = api.ely_sync(&user, &uid).await {
+            // Видимая ошибка: раньше глоталась на debug-уровне и молча
+            // ломала зеркалирование Ely-аккаунтов в админ-панель.
+            tracing::warn!("[Stellaria] ely-sync failed: {e}");
+            rt.push_log(&format!(
+                "[ely-sync] Не удалось зеркалировать аккаунт Ely.by \"{user}\" на сервер: {e}"
+            ));
+        }
+    });
 }
 
 async fn ely_open_browser(Json(body): Json<ElyOpenBrowserBody>) -> ApiResult {

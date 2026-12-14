@@ -154,6 +154,19 @@ impl StellariaApiClient {
         self.request(reqwest::Method::GET, "/api/auth/me", None).await
     }
 
+    /// `POST /api/auth/ely-sync` — зеркалирование Ely-аккаунта в базу Stellaria
+    /// (видимость в админ-панели). Ошибка синхронизации не должна ломать вход.
+    pub async fn ely_sync(&self, username: &str, uuid: &str) -> Result<serde_json::Value> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/auth/ely-sync",
+            Some(serde_json::json!({
+                "username": username, "uuid": uuid, "provider": "ely",
+            })),
+        )
+        .await
+    }
+
     /// multipart-загрузка файла скина (зеркало `upload_skin`).
     pub async fn upload_skin(
         &self,
@@ -364,6 +377,13 @@ mod tests {
     fn base_url_trimmed() {
         let c = StellariaApiClient::new("http://localhost:8765/", "");
         assert_eq!(c.base_url, "http://localhost:8765");
+    }
+
+    #[test]
+    fn new_with_base_and_token_sets_fields() {
+        let c = StellariaApiClient::new("http://127.0.0.1:8765", "tok123");
+        assert_eq!(c.base_url, "http://127.0.0.1:8765");
+        assert_eq!(c.token, "tok123");
     }
 
     #[test]

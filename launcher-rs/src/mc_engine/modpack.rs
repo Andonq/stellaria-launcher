@@ -840,6 +840,19 @@ fn install_sync(
         return Ok(mc_version.to_string());
     }
 
+    // Ванильная версия обязана быть установлена до запуска инсталлятора
+    // загрузчика (контракт `loaders::install_mod_loader`).
+    let p_vanilla = progress.clone();
+    crate::mc_engine::install::ensure_version_installed_in(
+        instance_dir,
+        mc_version,
+        move |msg: &str, pct: u64| {
+            if let Some(cb) = &p_vanilla {
+                cb(msg, pct);
+            }
+        },
+    )?;
+
     let progress_cb: Option<LoaderProgress> = {
         let p = progress.clone();
         Some(Arc::new(move |msg: &str, pct: u64| {
@@ -848,14 +861,32 @@ fn install_sync(
             }
         }))
     };
-    loaders::install_mod_loader(
+    let version_id = loaders::install_mod_loader(
         mc_version,
         instance_dir,
         java_path,
         loader,
         loader_version,
         &progress_cb,
-    )
+    )?;
+
+    // После записи загрузчиком `versions/<id>/<id>.json` ставим библиотеки,
+    // ассеты и нативы из СЛИТОГО манифеста (родитель + загрузчик) — зеркало
+    // ветки `do_version_install` при `is_version_valid == True`
+    // (`install_local_version`). Без этого шага библиотеки родителя (LWJGL
+    // и др.) никогда не скачиваются: игра падает ещё до старта с
+    // `NoClassDefFoundError: org/lwjgl/Version` (pre-launch проверки Sodium).
+    let p_libs = progress.clone();
+    crate::mc_engine::install::install_local_version(
+        instance_dir,
+        &version_id,
+        move |msg: &str, pct: u64| {
+            if let Some(cb) = &p_libs {
+                cb(msg, pct);
+            }
+        },
+    )?;
+    Ok(version_id)
 }
 
 /// Установить (или проверить) Minecraft и загрузчик (зеркало
@@ -1029,6 +1060,7 @@ fn spawn_output_watcher(
     lan_port_cb: Option<LanPortCb>,
     on_exit_cb: Option<OnExitCb>,
     exit_code: Arc<AtomicI32>,
+    game_log: Option<PathBuf>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Один и тот же обработчик для строк двух пайпов (stdout + stderr),
@@ -1037,12 +1069,23 @@ fn spawn_output_watcher(
         let stderr = child.stderr.take();
         let log_out = log_cb.clone();
         let lan_out = lan_port_cb.clone();
+        let game_log_out = game_log.clone();
+        let game_log_err = game_log.clone();
         let read_out = tokio::task::spawn_blocking(move || {
             if let Some(out) = stdout {
+                // Дублируем вывод игры в файл — диагностика тихих крашей JVM.
+                let mut file = game_log_out
+                    .as_ref()
+                    .and_then(|p| fs::OpenOptions::new().append(true).create(true).open(p).ok());
                 let reader = BufReader::new(out);
                 for line in reader.lines() {
                     match line {
-                        Ok(l) => feed_line(l.as_str(), log_out.as_ref(), lan_out.as_ref()),
+                        Ok(l) => {
+                            feed_line(l.as_str(), log_out.as_ref(), lan_out.as_ref());
+                            if let Some(f) = file.as_mut() {
+                                let _ = writeln!(f, "{l}");
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
@@ -1050,10 +1093,18 @@ fn spawn_output_watcher(
         });
         let read_err = tokio::task::spawn_blocking(move || {
             if let Some(err) = stderr {
+                let mut file = game_log_err
+                    .as_ref()
+                    .and_then(|p| fs::OpenOptions::new().append(true).create(true).open(p).ok());
                 let reader = BufReader::new(err);
                 for line in reader.lines() {
                     match line {
-                        Ok(l) => feed_line(l.as_str(), log_cb.as_ref(), lan_port_cb.as_ref()),
+                        Ok(l) => {
+                            feed_line(l.as_str(), log_cb.as_ref(), lan_port_cb.as_ref());
+                            if let Some(f) = file.as_mut() {
+                                let _ = writeln!(f, "{l}");
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
@@ -1068,6 +1119,11 @@ fn spawn_output_watcher(
             .and_then(|s| s.code())
             .unwrap_or(-1);
         exit_code.store(code, Ordering::SeqCst);
+        if let Some(p) = game_log {
+            if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(p) {
+                let _ = writeln!(f, "[launcher] game exited with code {code}");
+            }
+        }
         if let Some(cb) = on_exit_cb {
             cb(code);
         }
@@ -1223,6 +1279,18 @@ pub async fn launch_modpack(
         quick_join_address: opts.quick_join_address.clone(),
     })?;
 
+    // Персистим вывод игры в `logs/game_output.log` инстанса: полная командная
+    // строка + stdout/stderr + код возврата (диагностика тихих крашей JVM).
+    let game_log_path = instance_dir.join("logs").join("game_output.log");
+    if let Some(parent) = game_log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::File::create(&game_log_path) {
+        let _ = writeln!(f, "=== launch command ===");
+        let quoted: Vec<String> = cmd.iter().map(|a| format!("\"{a}\"")).collect();
+        let _ = writeln!(f, "{}", quoted.join(" "));
+    }
+
     let mut proc = Command::new(&cmd[0]);
     proc.args(&cmd[1..])
         .current_dir(&instance_dir)
@@ -1240,7 +1308,14 @@ pub async fn launch_modpack(
     // [`LaunchResult::exit_code`] перед вызовом `on_exit_cb`.
     let pid = child.id();
     let exit_code = Arc::new(AtomicI32::new(GAME_RUNNING));
-    let watcher = spawn_output_watcher(child, log_cb, lan_port_cb, on_exit_cb, exit_code.clone());
+    let watcher = spawn_output_watcher(
+        child,
+        log_cb,
+        lan_port_cb,
+        on_exit_cb,
+        exit_code.clone(),
+        Some(game_log_path),
+    );
 
     Ok(LaunchResult {
         pid,
@@ -1281,6 +1356,7 @@ mod tests {
                 assert_ne!(exit_cb.load(Ordering::SeqCst), GAME_RUNNING);
             })),
             exit_code.clone(),
+            None,
         );
 
         let code = wait_for_exit(watcher, exit_code.clone()).await;

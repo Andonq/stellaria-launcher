@@ -83,9 +83,12 @@ export function LobbyScreen(): React.ReactElement {
   const pack = getSelectedPackFromState({ modpacks, selectedPackId });
   const baseUrl = (snapshot?.server_url || "").replace(/\/$/, "");
   const user = snapshot?.auth?.user;
-  const stageSkinUrl = elyAuthenticated ? elySkinUrl : null;
-  const stageCapeUrl = elyAuthenticated ? elyCapeUrl : null;
-  const stageSlim = elyAuthenticated ? elySlim : false;
+  // Единые поля скина: elySkinUrl/elyCapeUrl/elySlim заполняются и скином из
+  // Ely.by, и скином, загруженным на сервер Stellaria (applyStellariaSkin).
+  // null => персонаж Steve. Гейт по elyAuthenticated ломал скин у Stellaria.
+  const stageSkinUrl = elySkinUrl;
+  const stageCapeUrl = elyCapeUrl;
+  const stageSlim = elySlim;
   const running = !!snapshot?.game_running;
 
   const packIconUrl = pack?.icon_url
@@ -227,7 +230,13 @@ export function LobbyScreen(): React.ReactElement {
             <span className="ht-band">
               <b className="ht-title">Мой скин</b>
               <span className="ht-sub">
-                {elyAuthenticated ? "Скин из Ely.by" : "Войти через Ely.by"}
+                {!authenticated
+                  ? "Войти через Ely.by"
+                  : elyAuthenticated
+                    ? "Скин из Ely.by"
+                    : elySkinUrl
+                      ? "Скин загружен"
+                      : "Скин не выбран"}
               </span>
             </span>
           </button>
@@ -446,7 +455,7 @@ export function LobbyScreen(): React.ReactElement {
                         openWardrobe();
                       }}
                     >
-                      <PxIcon name="sparkles" size={14} /> Персонаж и скин Ely.by
+                      <PxIcon name="sparkles" size={14} /> Персонаж и скин
                     </button>
                     {elyAuthenticated ? (
                       <button
@@ -587,7 +596,7 @@ export function LobbyScreen(): React.ReactElement {
             pose={pose}
             targetYaw={lobbyYaw}
             paused={pauseLobbyStage}
-            nick={elyAuthenticated && user?.username ? user.username : "Steve"}
+            nick={user?.username || "Steve"}
             variant="lobby"
             onBodyClick={() => openWardrobe()}
             onPoseChange={setPose}

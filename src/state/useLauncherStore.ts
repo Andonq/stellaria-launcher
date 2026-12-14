@@ -93,6 +93,10 @@ interface LauncherStoreState {
   openElyBrowser: (target: ElyBrowserTarget) => Promise<void>;
   loadElyTextures: (username: string) => Promise<void>;
   refreshElySkin: () => Promise<void>;
+  applyStellariaSkin: (user: UserProfile | null | undefined) => void;
+  uploadSkinFile: (file: File, model: string) => Promise<void>;
+  deleteSkin: () => Promise<void>;
+  importElySkinToStellaria: (username: string) => Promise<void>;
 
   loadModpacks: () => Promise<void>;
   selectPack: (packId: string) => void;
@@ -360,8 +364,88 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       get().loadNews(),
       isEly && snap.auth.user?.username
         ? get().loadElyTextures(snap.auth.user.username)
-        : Promise.resolve(),
+        : get().applyStellariaSkin(snap.auth.user ?? null),
     ]);
+  },
+
+  applyStellariaSkin: (user) => {
+    const base = (get().snapshot?.server_url || "").replace(/\/$/, "");
+    const skinUrl = user?.skin_url ? `${base}${user.skin_url}` : null;
+    const capeUrl = user?.cape_url ? `${base}${user.cape_url}` : null;
+    set({
+      elySkinUrl: skinUrl,
+      elyCapeUrl: capeUrl,
+      elySlim: user?.skin_model === "slim",
+    });
+  },
+
+  uploadSkinFile: async (file: File, model: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name || "skin.png");
+    form.append("model", model);
+    const res = await api<{ user: Partial<UserProfile> }>("/api/skins/upload", {
+      method: "POST",
+      body: form,
+    });
+    const snap = get().snapshot;
+    const merged: UserProfile | null = snap?.auth?.user
+      ? { ...snap.auth.user, ...res.user }
+      : res.user
+      ? ({ id: "", username: "", uuid: "", ...res.user } as UserProfile)
+      : null;
+    if (snap && merged) {
+      set({ snapshot: { ...snap, auth: { ...snap.auth, user: merged } } });
+    }
+    get().applyStellariaSkin(merged);
+    get().showToast("Скин загружен на сервер Stellaria");
+  },
+
+  deleteSkin: async () => {
+    await api("/api/skins", { method: "DELETE" });
+    const snap = get().snapshot;
+    if (snap?.auth?.user) {
+      set({
+        snapshot: {
+          ...snap,
+          auth: {
+            ...snap.auth,
+            user: { ...snap.auth.user, skin_url: null, cape_url: null, skin_model: "classic" },
+          },
+        },
+      });
+    }
+    set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
+    get().showToast("Скин сброшен к Steve");
+  },
+
+  importElySkinToStellaria: async (username: string) => {
+    const clean = username.trim();
+    if (!clean) return;
+    const tex = await api<ElyTextures>(`/api/ely/textures/${encodeURIComponent(clean)}`);
+    if (!tex.skinUrl) {
+      throw new Error(`У игрока ${clean} нет скина на Ely.by`);
+    }
+    const dataUrlToBlob = async (dataUrl: string): Promise<Blob> => {
+      const res = await fetch(dataUrl);
+      return res.blob();
+    };
+    const model = tex.slim ? "slim" : "classic";
+    const skinBlob = await dataUrlToBlob(tex.skinUrl);
+    await get().uploadSkinFile(
+      new File([skinBlob], `${clean}-skin.png`, { type: "image/png" }),
+      model
+    );
+    if (tex.capeUrl) {
+      try {
+        const capeBlob = await dataUrlToBlob(tex.capeUrl);
+        const capeForm = new FormData();
+        capeForm.append("file", new File([capeBlob], `${clean}-cape.png`, { type: "image/png" }));
+        await api("/api/capes/upload", { method: "POST", body: capeForm });
+      } catch {
+        // Плащ опционален — не считаем ошибку критичной.
+      }
+    }
+    get().showToast(`Скин игрока ${clean} с Ely.by импортирован`);
   },
 
   setAuthSuccess: async () => {
@@ -761,13 +845,15 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         ...(isEly
           ? { serverStatusText: "Аккаунт Ely.by" }
           : {
-              elySkinUrl: null,
-              elyCapeUrl: null,
-              elySlim: false,
               serverStatusText: isLoggedIn ? "Аккаунт Stellaria" : "Вход не выполнен",
               ...(isLoggedIn ? {} : { lobbyYaw: 0.35, wardrobeYaw: 0.35, pose: "idle" as const }),
             }),
       });
+      if (isLoggedIn && !isEly) {
+        get().applyStellariaSkin(authData.user);
+      } else if (!isLoggedIn) {
+        set({ elySkinUrl: null, elyCapeUrl: null, elySlim: false });
+      }
     } else if (msg.type === "ely_textures") {
       const tex = msg.data?.textures;
       set({

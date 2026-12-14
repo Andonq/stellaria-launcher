@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
     skin_hash TEXT,
     skin_model TEXT NOT NULL DEFAULT 'classic',
     cape_hash TEXT,
+    provider TEXT NOT NULL DEFAULT 'stellaria',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tokens (
@@ -68,6 +69,13 @@ CREATE TABLE IF NOT EXISTS news (
 pub fn init_db(db: &Db, cfg: &ServerConfig) -> anyhow::Result<()> {
     db.with(|conn| -> anyhow::Result<()> {
         conn.execute_batch(CREATE_SQL)?;
+        // Миграция: колонка provider для аккаунтов, зарегистрированных через Ely.by.
+        let has_provider: bool = conn
+            .prepare("SELECT provider FROM users LIMIT 1")
+            .is_ok();
+        if !has_provider {
+            conn.execute_batch("ALTER TABLE users ADD COLUMN provider TEXT NOT NULL DEFAULT 'stellaria'")?;
+        }
         seed::seed_news(conn)?;
         seed::migrate_modpacks(conn)?;
         seed::seed_settings(conn, cfg)?;
