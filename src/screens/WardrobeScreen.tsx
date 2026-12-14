@@ -17,16 +17,81 @@ interface SavedSkinPreset {
   id: string;
   name: string;
   model: SkinModel;
+  url: string;
   fallback: "steve" | "alex";
+  builtin?: boolean;
 }
 
-const SAVED_SKIN_PRESETS: SavedSkinPreset[] = [
-  { id: "steve", name: "Steve", model: "classic", fallback: "steve" },
-  { id: "alex", name: "Alex Slim", model: "slim", fallback: "alex" },
-  { id: "pilot", name: "Pilot Engineer", model: "classic", fallback: "steve" },
-  { id: "void", name: "Void Walker", model: "slim", fallback: "alex" },
-  { id: "winter", name: "Winter Scout", model: "classic", fallback: "steve" },
+interface LibrarySkin {
+  id: string;
+  name: string;
+  model: SkinModel;
+  dataUrl: string;
+}
+
+// Пресеты по умолчанию: только Steve и Alex.
+const BUILTIN_SKIN_PRESETS: SavedSkinPreset[] = [
+  {
+    id: "steve",
+    name: "Steve",
+    model: "classic",
+    url: "/static/assets/steve.png",
+    fallback: "steve",
+    builtin: true,
+  },
+  {
+    id: "alex",
+    name: "Alex",
+    model: "slim",
+    url: "/static/assets/alex.png",
+    fallback: "alex",
+    builtin: true,
+  },
 ];
+
+const SKIN_LIBRARY_KEY = "stellaria_skin_library";
+const SKIN_LIBRARY_LIMIT = 24;
+
+function readSkinLibrary(): LibrarySkin[] {
+  try {
+    const raw = localStorage.getItem(SKIN_LIBRARY_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (s): s is LibrarySkin =>
+        !!s &&
+        typeof s === "object" &&
+        typeof (s as LibrarySkin).id === "string" &&
+        typeof (s as LibrarySkin).dataUrl === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeSkinLibrary(list: LibrarySkin[]): void {
+  try {
+    localStorage.setItem(SKIN_LIBRARY_KEY, JSON.stringify(list));
+  } catch {
+    // localStorage может быть недоступен
+  }
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Не удалось прочитать файл"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function urlToFile(url: string, name: string): Promise<File> {
+  const res = await fetch(url);
+  const blob = await res.blob();
+  return new File([blob], name, { type: "image/png" });
+}
 
 export function WardrobeScreen(): React.ReactElement | null {
   const activeView = useLauncherStore((s) => s.activeView);
@@ -48,6 +113,7 @@ export function WardrobeScreen(): React.ReactElement | null {
   const refreshElySkin = useLauncherStore((s) => s.refreshElySkin);
   const uploadSkinFile = useLauncherStore((s) => s.uploadSkinFile);
   const deleteSkin = useLauncherStore((s) => s.deleteSkin);
+  const setSlimModel = useLauncherStore((s) => s.setSlimModel);
   const importElySkinToStellaria = useLauncherStore((s) => s.importElySkinToStellaria);
   const showToast = useLauncherStore((s) => s.showToast);
 
@@ -56,7 +122,9 @@ export function WardrobeScreen(): React.ReactElement | null {
   const [skinBusy, setSkinBusy] = useState(false);
   const [elyImportNick, setElyImportNick] = useState("");
   const [skinSearch, setSkinSearch] = useState("");
-  const [selectedPresetId, setSelectedPresetId] = useState("current");
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+  const [library, setLibrary] = useState<LibrarySkin[]>(readSkinLibrary);
+  const [previewOverrideUrl, setPreviewOverrideUrl] = useState<string | null>(null);
 
   const skinFileRef = useRef<HTMLInputElement | null>(null);
   const capeFileRef = useRef<HTMLInputElement | null>(null);
@@ -68,7 +136,10 @@ export function WardrobeScreen(): React.ReactElement | null {
   const user = snapshot?.auth?.user;
   const activeSkinUrl = authenticated ? elySkinUrl : null;
   const activeCapeUrl = authenticated ? elyCapeUrl : null;
-  const activeSlim = authenticated ? elySlim : skinModel === "slim";
+  // Модель рук управляется локальным переключателем, а не Ely.by
+  const previewSlim = skinModel === "slim";
+  // Текстура предпросмотра: выбранный пресет/загрузка главнее скина аккаунта
+  const previewUrl = previewOverrideUrl ?? activeSkinUrl;
   const displayNick = authenticated && user?.username ? user.username : "Steve";
   const animLabel = HOME_POSE_LABELS[pose] ?? "Стойка";
 
@@ -76,18 +147,85 @@ export function WardrobeScreen(): React.ReactElement | null {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (!backendReachable || !authenticated) {
-      showToast("Войдите в аккаунт для загрузки скина на сервер");
-      return;
-    }
     setSkinBusy(true);
     try {
-      await uploadSkinFile(file, skinModel);
+      // 1) Всегда сохраняем в локальную галерею и показываем в предпросмотре
+      const dataUrl = await fileToDataUrl(file);
+      const name = (file.name.replace(/\.[^.]+$/, "") || "skin").slice(0, 40);
+      const entry: LibrarySkin = {
+        id: `saved-${Date.now()}`,
+        name,
+        model: skinModel,
+        dataUrl,
+      };
+      const nextLibrary = [entry, ...library].slice(0, SKIN_LIBRARY_LIMIT);
+      setLibrary(nextLibrary);
+      writeSkinLibrary(nextLibrary);
+      setSelectedPresetId(entry.id);
+      setPreviewOverrideUrl(dataUrl);
+      // 2) Если вход выполнен — дополнительно загружаем на сервер Stellaria
+      if (backendReachable && authenticated) {
+        await uploadSkinFile(file, skinModel);
+        setPreviewOverrideUrl(null);
+      } else {
+        showToast("Скин сохранён в галерею (предпросмотр без сервера)");
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     } finally {
       setSkinBusy(false);
     }
+  };
+
+  // Смена Classic/Slim: переключает предпросмотр и сохраняет модель на сервере
+  const handleModelChange = (model: SkinModel) => {
+    setSkinModel(model);
+    if (!backendReachable || !authenticated) {
+      setSlimModel(model === "slim");
+      return;
+    }
+    void (async () => {
+      try {
+        const src = activeSkinUrl;
+        if (!src) return;
+        const file = await urlToFile(src, "skin.png");
+        await uploadSkinFile(file, model);
+      } catch {
+        // Текстура недоступна (например, CORS Ely.by) — оставляем модель локально
+        setSlimModel(model === "slim");
+      }
+    })();
+  };
+
+  // Клик по пресету: применяет скин к предпросмотру и (если вход выполнен) к серверу
+  const applyPreset = (preset: SavedSkinPreset) => {
+    setSelectedPresetId(preset.id);
+    setSkinModel(preset.model);
+    setPreviewOverrideUrl(preset.url);
+    if (backendReachable && authenticated) {
+      void (async () => {
+        try {
+          const file = await urlToFile(preset.url, `${preset.id}.png`);
+          await uploadSkinFile(file, preset.model);
+          setPreviewOverrideUrl(null);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err));
+        }
+      })();
+    } else {
+      showToast(`Выбран образ «${preset.name}»`);
+    }
+  };
+
+  const removeLibrarySkin = (id: string) => {
+    const nextLibrary = library.filter((s) => s.id !== id);
+    setLibrary(nextLibrary);
+    writeSkinLibrary(nextLibrary);
+    if (selectedPresetId === id) {
+      setSelectedPresetId("");
+      setPreviewOverrideUrl(null);
+    }
+    showToast("Скин удалён из галереи");
   };
 
   const handleCapeFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -130,8 +268,16 @@ export function WardrobeScreen(): React.ReactElement | null {
     }
   };
 
+  const savedPresets: SavedSkinPreset[] = library.map((s) => ({
+    id: s.id,
+    name: s.name,
+    model: s.model,
+    url: s.dataUrl,
+    fallback: s.model === "slim" ? "alex" : "steve",
+  }));
+  const allPresets = [...BUILTIN_SKIN_PRESETS, ...savedPresets];
   const q = skinSearch.trim().toLowerCase();
-  const filteredPresets = SAVED_SKIN_PRESETS.filter((p) =>
+  const filteredPresets = allPresets.filter((p) =>
     !q ? true : p.name.toLowerCase().includes(q)
   );
 
@@ -141,7 +287,7 @@ export function WardrobeScreen(): React.ReactElement | null {
         <div className="page-header-left">
           <h1 className="page-title">Мой скин</h1>
           <span className="mono" style={{ fontSize: 12, color: "#71717A" }}>
-            {displayNick} · {activeSlim ? "Slim (3px)" : "Classic (4px)"}
+            {displayNick} · {previewSlim ? "Slim (3px)" : "Classic (4px)"}
           </span>
         </div>
 
@@ -151,7 +297,11 @@ export function WardrobeScreen(): React.ReactElement | null {
               id="top-refresh-ely-btn"
               type="button"
               className="btn-secondary btn-sm"
-              onClick={() => void refreshElySkin()}
+              onClick={() => {
+                setPreviewOverrideUrl(null);
+                setSelectedPresetId("");
+                void refreshElySkin();
+              }}
             >
               Обновить с Ely.by
             </button>
@@ -205,7 +355,7 @@ export function WardrobeScreen(): React.ReactElement | null {
                   id="skin-model-classic-btn"
                   type="button"
                   className={`seg-btn ${skinModel === "classic" ? "active" : ""}`}
-                  onClick={() => setSkinModel("classic")}
+                  onClick={() => handleModelChange("classic")}
                 >
                   Classic (4px)
                 </button>
@@ -213,7 +363,7 @@ export function WardrobeScreen(): React.ReactElement | null {
                   id="skin-model-slim-btn"
                   type="button"
                   className={`seg-btn ${skinModel === "slim" ? "active" : ""}`}
-                  onClick={() => setSkinModel("slim")}
+                  onClick={() => handleModelChange("slim")}
                 >
                   Slim (3px)
                 </button>
@@ -292,7 +442,11 @@ export function WardrobeScreen(): React.ReactElement | null {
                 className="btn-ghost btn-sm btn-danger-ghost"
                 disabled={skinBusy}
                 style={{ alignSelf: "flex-start" }}
-                onClick={() => void deleteSkin()}
+                onClick={() => {
+                  setPreviewOverrideUrl(null);
+                  setSelectedPresetId("");
+                  void deleteSkin();
+                }}
               >
                 <IconTrash size={13} />
                 <span>Сбросить скин</span>
@@ -314,9 +468,10 @@ export function WardrobeScreen(): React.ReactElement | null {
               canvasId="wardrobe-3d-canvas"
               canvasClassName="wardrobe-3d-canvas"
               hostClassName="home-skin-host"
-              skinUrl={activeSkinUrl}
+              skinUrl={previewUrl}
               capeUrl={activeCapeUrl}
-              slim={activeSlim}
+              slim={previewSlim}
+              outerLayerVisible={outerLayer}
               pose={pose}
               targetYaw={wardrobeYaw}
               paused={false}
@@ -390,28 +545,36 @@ export function WardrobeScreen(): React.ReactElement | null {
 
             <div className="skin-library-grid">
               {filteredPresets.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={`skin-preset-card ${selectedPresetId === preset.id ? "active" : ""}`}
-                  onClick={() => {
-                    setSelectedPresetId(preset.id);
-                    setSkinModel(preset.model);
-                    showToast(`Выбран образ «${preset.name}»`);
-                  }}
-                >
-                  <PixelHeadCanvas
-                    className="pixel-head-img"
-                    width={8}
-                    height={8}
-                    skinUrl={preset.id === "current" ? activeSkinUrl : null}
-                    fallbackType={preset.fallback}
-                  />
-                  <span className="skin-preset-name">{preset.name}</span>
-                  <span className="mono" style={{ fontSize: 10.5, color: "#71717A" }}>
-                    {preset.model === "slim" ? "3px" : "4px"}
-                  </span>
-                </button>
+                <div key={preset.id} className="skin-preset-wrap">
+                  <button
+                    type="button"
+                    className={`skin-preset-card ${selectedPresetId === preset.id ? "active" : ""}`}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    <PixelHeadCanvas
+                      className="pixel-head-img"
+                      width={8}
+                      height={8}
+                      skinUrl={preset.url}
+                      fallbackType={preset.fallback}
+                    />
+                    <span className="skin-preset-name">{preset.name}</span>
+                    <span className="mono" style={{ fontSize: 10.5, color: "#71717A" }}>
+                      {preset.model === "slim" ? "3px" : "4px"}
+                    </span>
+                  </button>
+                  {!preset.builtin ? (
+                    <button
+                      type="button"
+                      className="skin-preset-delete"
+                      aria-label={`Удалить «${preset.name}»`}
+                      title="Удалить из галереи"
+                      onClick={() => removeLibrarySkin(preset.id)}
+                    >
+                      <IconTrash size={12} />
+                    </button>
+                  ) : null}
+                </div>
               ))}
             </div>
           </div>

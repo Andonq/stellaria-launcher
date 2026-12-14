@@ -1506,6 +1506,47 @@ textarea {
   gap: 8px;
 }
 
+.skin-preset-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.skin-preset-wrap .skin-preset-card {
+  flex: 1;
+  min-width: 0;
+}
+
+.skin-preset-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: #71717a;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.skin-preset-wrap:hover .skin-preset-delete,
+.skin-preset-delete:focus-visible {
+  opacity: 1;
+}
+
+.skin-preset-delete:hover {
+  color: #ef4464;
+  background: rgba(239, 68, 100, 0.12);
+  border-color: rgba(239, 68, 100, 0.35);
+}
+
 .skin-preset-card {
   display: flex;
   flex-direction: column;
