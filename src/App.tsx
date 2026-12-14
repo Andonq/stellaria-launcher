@@ -26,14 +26,20 @@ export default function App(): React.ReactElement {
   const introTimer = useRef(0);
 
   useEffect(() => {
-    // В момент начала затухания заставки (2.6с) сразу открываем регистрацию:
-    // она проявляется сквозь фейд без задержки, меню за кадром не мигает.
+    // Пре-грев: открываем регистрацию заранее (пока заставка ещё непрозрачная),
+    // чтобы космический фон был уже отрисован к началу фейда — без мини-задержки.
+    const prewarmTimer = window.setTimeout(() => {
+      const st = useLauncherStore.getState();
+      if (st.bootstrapped && !st.authenticated) st.openAuthModal("ely", "register");
+    }, 1200);
+    // Если bootstrap затянулся — открываем ровно в момент начала фейда (2.4с).
     const openTimer = window.setTimeout(() => {
       const st = useLauncherStore.getState();
       if (!st.authenticated) st.openAuthModal("ely", "register");
-    }, 2600);
-    introTimer.current = window.setTimeout(() => setIntroDone(true), 3150);
+    }, 2400);
+    introTimer.current = window.setTimeout(() => setIntroDone(true), 2850);
     return () => {
+      window.clearTimeout(prewarmTimer);
       window.clearTimeout(openTimer);
       window.clearTimeout(introTimer.current);
     };

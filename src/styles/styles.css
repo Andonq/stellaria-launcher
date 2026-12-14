@@ -373,7 +373,7 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
   align-items: center; justify-content: center;
   gap: 18px;
   background: radial-gradient(ellipse at 50% 40%, #161238 0%, #070811 72%);
-  animation: intro-fade-out 500ms ease 2.6s forwards;
+  animation: intro-fade-out 350ms ease-out 2.4s forwards;
 }
 .intro-star {
   font-size: 84px;
@@ -429,7 +429,7 @@ input::placeholder, textarea::placeholder { color: var(--m-fg-subtle); }
 .auth-nebula {
   position: absolute;
   border-radius: 50%;
-  filter: blur(70px);
+  will-change: transform;
   mix-blend-mode: screen;
 }
 .auth-nebula-a {
