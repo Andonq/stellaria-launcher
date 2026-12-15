@@ -10,6 +10,8 @@
 //! - [`ely`] — Ely.by OAuth 2.0 + Skinsystem API + проксирование PNG для WebGL;
 //! - [`lan_tunnel`] — WS-релей туннели LAN-мира (хост/гость) + multicast-бродкаст;
 //! - [`server`] — локальный axum-сервер, отдающий UI и проксирующий API.
+//! - [`uninstall`] — удаление сборок + регистрация в «Приложения и возможности»
+//!   Windows (их можно удалять как обычные программы).
 //! - [`updater`] — force update внутри лаунчера: проверка GitHub Releases,
 //!   скачивание/установка архива обновления и перезапуск лаунчера.
 
@@ -22,4 +24,5 @@ pub mod java_manager;
 pub mod lan_tunnel;
 pub mod mc_engine;
 pub mod server;
+pub mod uninstall;
 pub mod updater;

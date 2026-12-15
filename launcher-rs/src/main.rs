@@ -42,6 +42,22 @@ fn main() {
         }
     }
 
+    // Тихое удаление сборки — вызывается из «Параметры Windows» → «Приложения
+    // и возможности»: `stellaria-launcher.exe --uninstall-modpack <slug>`.
+    //GUI-окно не создаём: удалили каталог инстанса и вышли.
+    if let Some(slug) = uninstall_arg() {
+        match stellaria_launcher::uninstall::delete_instance(&slug) {
+            Ok(()) => {
+                tracing::info!("Сборка удалена: {slug}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                tracing::error!("Не удалось удалить сборку {slug}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let cfg = config::load_config();
     tracing::info!("Stellaria Launcher (Rust)");
     tracing::info!("  Data dir : {}", config::get_data_dir().display());
@@ -115,6 +131,16 @@ fn main() {
     // После закрытия окна останавливаем бэкенд, если запускали его сами
     // (зеркало `backend_srv.should_exit = True`).
     kill_backend(&mut backend);
+}
+
+/// Аргумент `--uninstall-modpack <slug>` (тихое удаление сборки из
+/// «Приложения и возможности» Windows).
+fn uninstall_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let idx = args.iter().position(|a| a == "--uninstall-modpack")?;
+    args.get(idx + 1)
+        .filter(|s| !s.is_empty())
+        .cloned()
 }
 
 /// Открыть лог-файл `<data_dir>\logs\launcher.log` (дозапись). В GUI-режиме

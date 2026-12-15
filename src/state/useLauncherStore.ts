@@ -124,6 +124,7 @@ interface LauncherStoreState {
   syncPack: (packId: string) => Promise<void>;
   stopGame: () => Promise<void>;
   openPackFolder: (slug: string) => Promise<void>;
+  uninstallPack: (slug: string, name: string) => Promise<void>;
   clearConsoleLogs: () => void;
 
   loadRooms: () => Promise<void>;
@@ -814,6 +815,20 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     await api(`/api/modpacks/${encodeURIComponent(slug)}/open-folder`, {
       method: "POST",
     });
+  },
+
+  uninstallPack: async (slug, name) => {
+    try {
+      await api(`/api/modpacks/${encodeURIComponent(slug)}/uninstall`, {
+        method: "POST",
+      });
+      get().showToast(`Сборка «${name}» удалена`);
+      await get().loadModpacks();
+    } catch (err) {
+      get().showToast(
+        `Ошибка удаления: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   },
 
   clearConsoleLogs: () => {

@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   IconFolder,
   IconPlay,
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconTrash,
 } from "../components/Icons";
 import { fmtBytes } from "../lib/api";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
@@ -142,11 +143,20 @@ export function ModpacksScreen(): React.ReactElement | null {
   const playPack = useLauncherStore((s) => s.playPack);
   const syncPack = useLauncherStore((s) => s.syncPack);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
+  const uninstallPack = useLauncherStore((s) => s.uninstallPack);
   const openDataDir = useLauncherStore((s) => s.openDataDir);
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [filter, setFilter] = useState<PackFilter>("all");
   const [search, setSearch] = useState("");
+  // Подтверждение удаления в два клика: иконка корзины → «Удалить?».
+  const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmDeleteSlug) return;
+    const timer = window.setTimeout(() => setConfirmDeleteSlug(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteSlug]);
 
   if (activeView !== "modpacks") {
     return null;
@@ -325,6 +335,33 @@ export function ModpacksScreen(): React.ReactElement | null {
                         >
                           <IconFolder size={13} />
                         </button>
+                      ) : null}
+
+                      {p.installed && backendReachable ? (
+                        confirmDeleteSlug === p.slug ? (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm btn-danger-ghost"
+                            title="Нажмите ещё раз, чтобы удалить сборку"
+                            onClick={() => {
+                              setConfirmDeleteSlug(null);
+                              void uninstallPack(p.slug, p.name);
+                            }}
+                          >
+                            <IconTrash size={13} />
+                            <span>Удалить?</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-icon btn-sm"
+                            title="Удалить сборку (нужно два клика)"
+                            aria-label={`Удалить ${p.name}`}
+                            onClick={() => setConfirmDeleteSlug(p.slug)}
+                          >
+                            <IconTrash size={13} />
+                          </button>
+                        )
                       ) : null}
 
                       <button

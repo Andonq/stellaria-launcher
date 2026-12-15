@@ -2228,6 +2228,42 @@ async fn open_data_dir() -> ApiResult {
     Ok(Json(json!({ "ok": true, "path": display })))
 }
 
+/// Удалить установленную сборку: каталог `instances/<slug>`, запись о
+/// наигранном времени и запись в «Приложения и возможности» Windows.
+/// Отказывает, пока лаунчер занят установкой или сборка запущена.
+async fn uninstall_modpack(
+    State(rt): State<Arc<LauncherRuntime>>,
+    Path(slug): Path<String>,
+) -> ApiResult {
+    if rt.is_busy() {
+        return Err(HttpError::new(
+            StatusCode::CONFLICT,
+            "Лаунчер занят — дождитесь окончания установки",
+        ));
+    }
+    if rt.game_running() {
+        let running_slug = rt
+            .running_pack
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| p.get("slug").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        if running_slug == slug {
+            return Err(HttpError::new(
+                StatusCode::CONFLICT,
+                "Сборка сейчас запущена — сначала остановите игру",
+            ));
+        }
+    }
+    crate::uninstall::delete_instance(&slug)
+        .map_err(|e| HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tracing::info!("Сборка удалена: {slug}");
+    rt.push_progress(&format!("Сборка «{slug}» удалена"), 100);
+    Ok(Json(json!({ "ok": true, "slug": slug })))
+}
+
 /// Общий объём RAM в МБ (зеркало `_detect_total_ram_mb`; fallback 16384).
 fn detect_total_ram_mb() -> i64 {
     #[cfg(windows)]
@@ -2319,6 +2355,7 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/modpacks/{pack_id}/play", post(play_modpack))
         .route("/modpacks/{pack_id}/sync", post(sync_only))
         .route("/modpacks/{slug}/open-folder", post(open_pack_folder))
+        .route("/modpacks/{slug}/uninstall", post(uninstall_modpack))
         .route("/game/stop", post(stop_game))
         // LAN.
         .route("/rooms", get(list_rooms))

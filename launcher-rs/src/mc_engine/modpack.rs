@@ -640,6 +640,19 @@ pub async fn sync_modpack(
     });
     fs::write(&managed_marker, serde_json::to_string_pretty(&marker)?)?;
 
+    // Регистрация в «Приложения и возможности» Windows: сборку можно удалить
+    // как обычную программу (Параметры Windows → Приложения → Удалить).
+    let mc_version_for_reg = pack
+        .get("mc_version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    crate::uninstall::register_instance(
+        &pack_name,
+        &slug,
+        mc_version_for_reg,
+        &instance_dir,
+    );
+
     report(
         &progress,
         &format!("Файлы сборки «{pack_name}» синхронизированы"),
