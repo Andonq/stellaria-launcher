@@ -393,6 +393,24 @@ textarea {
   color: var(--text-secondary);
 }
 
+/* Глобальная полоса прогресса загрузки/установки (нижняя кромка топбара) */
+.global-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.global-progress-fill {
+  height: 100%;
+  background: #ffffff;
+  transition: width 180ms linear;
+}
+
 .topbar-right {
   display: flex;
   align-items: center;

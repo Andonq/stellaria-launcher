@@ -566,15 +566,12 @@ pub async fn sync_modpack(
             let prog = progress.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let done_idx = sd.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                sd.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let pct = (15
                     + d.load(std::sync::atomic::Ordering::Relaxed) * 40 / total_bytes)
                     .clamp(15, 55) as u64;
-                report(
-                    &prog,
-                    &format!("Скачивание ({done_idx}/{total_count}): {rel}"),
-                    pct,
-                );
+                // Имена файлов в индикаторе не показываем — только этап и процент.
+                report(&prog, "Загрузка файлов сборки...", pct);
                 download_server_file_with_retry(
                     &client,
                     &base_url,
@@ -611,9 +608,18 @@ pub async fn sync_modpack(
                 .map_err(|e| Error::msg(format!("semaphore: {e}")))?;
             let client = client.clone();
             let d = done_bytes.clone();
+            let prog = progress.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                download_external_entry_async(&client, &entry, &dest, d).await
+                let d_count = d.clone();
+                download_external_entry_async(&client, &entry, &dest, d).await?;
+                if let Some(cb) = &prog {
+                    let pct = (15
+                        + d_count.load(std::sync::atomic::Ordering::Relaxed) * 40 / total_bytes)
+                        .clamp(15, 55) as u64;
+                    cb("Загрузка файлов сборки...", pct);
+                }
+                Ok(())
             }));
         }
         for h in handles {
@@ -846,7 +852,8 @@ fn install_sync(
             mc_version,
             move |msg: &str, pct: u64| {
                 if let Some(cb) = &p {
-                    cb(msg, pct);
+                    // Фаза vanilla в глобальной шкале 66–77%.
+                    cb(msg, 66 + pct.min(100) * 11 / 100);
                 }
             },
         )?;
@@ -861,16 +868,18 @@ fn install_sync(
         mc_version,
         move |msg: &str, pct: u64| {
             if let Some(cb) = &p_vanilla {
-                cb(msg, pct);
+                // Фаза vanilla в глобальной шкале 66–77%.
+                cb(msg, 66 + pct.min(100) * 11 / 100);
             }
         },
     )?;
 
     let progress_cb: Option<LoaderProgress> = {
         let p = progress.clone();
-        Some(Arc::new(move |msg: &str, pct: u64| {
+        Some(Arc::new(move |msg: &str, _pct: u64| {
             if let Some(cb) = &p {
-                cb(msg, pct);
+                // Загрузчик шлёт собственные проценты — фиксируем фазу 78%.
+                cb(msg, 78);
             }
         }))
     };
@@ -895,7 +904,8 @@ fn install_sync(
         &version_id,
         move |msg: &str, pct: u64| {
             if let Some(cb) = &p_libs {
-                cb(msg, pct);
+                // Фаза библиотек/ассетов в глобальной шкале 86–91%.
+                cb(msg, 86 + pct.min(100) * 5 / 100);
             }
         },
     )?;
@@ -1232,7 +1242,8 @@ pub async fn launch_modpack(
     let java_path = tokio::task::spawn_blocking(move || {
         let cb = move |msg: &str, pct: u64| {
             if let Some(c) = &progress_java {
-                c(msg, pct);
+                // Фаза Java в глобальной шкале 56–62%.
+                c(msg, 56 + pct.min(100) * 6 / 100);
             }
         };
         crate::java_manager::ensure_java(&mc_for_java, &override_for_java, Some(cb))
@@ -1244,7 +1255,14 @@ pub async fn launch_modpack(
     let authlib_jar = if offline_mode {
         None
     } else {
-        Some(ensure_authlib_injector(progress.clone()).await?)
+        // Фаза authlib в глобальной шкале 63–64%.
+        let p_auth = progress.clone();
+        let auth_progress: ProgressCb = Arc::new(move |msg: &str, pct: u64| {
+            if let Some(p) = &p_auth {
+                p(msg, 62 + pct.min(100) / 5);
+            }
+        });
+        Some(ensure_authlib_injector(Some(auth_progress)).await?)
     };
 
     // LAN-мод (блокирующий Modrinth-запрос).

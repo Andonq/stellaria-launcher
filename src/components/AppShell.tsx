@@ -222,6 +222,14 @@ export function AppShell({ children }: AppShellProps): React.ReactElement {
             <IconSettings size={15} />
           </button>
         </div>
+        {isInstalling ? (
+          <div className="global-progress" aria-hidden="true">
+            <div
+              className="global-progress-fill"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        ) : null}
       </header>
 
       {/* Main Body: 220px Sidebar + Workspace */}

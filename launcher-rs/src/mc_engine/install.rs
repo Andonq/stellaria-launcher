@@ -62,7 +62,7 @@ fn sha1_matches(path: &Path, expected: Option<&str>) -> bool {
 /// в дата-директорию лаунчера.
 pub fn ensure_version_installed<F>(version: &str, progress_cb: F) -> Result<()>
 where
-    F: Fn(&str, u64) + Send + 'static,
+    F: Fn(&str, u64) + Send + Sync + 'static,
 {
     ensure_version_installed_in(&get_data_dir(), version, progress_cb)
 }
@@ -77,7 +77,7 @@ where
 /// [`ensure_version_installed_in`] не качает client.json из манифеста Mojang.
 pub fn install_local_version<F>(base: &Path, version: &str, progress_cb: F) -> Result<()>
 where
-    F: Fn(&str, u64) + Send + 'static,
+    F: Fn(&str, u64) + Send + Sync + 'static,
 {
     install_local_version_inner(base, version, &progress_cb)
 }
@@ -89,7 +89,7 @@ where
 fn install_local_version_inner(
     base: &Path,
     version: &str,
-    progress_cb: &dyn Fn(&str, u64),
+    progress_cb: &(dyn Fn(&str, u64) + Sync),
 ) -> Result<()> {
     let json_path = version_json_path(base, version);
     let raw: Value = match fs::read_to_string(&json_path) {
@@ -115,12 +115,12 @@ fn install_local_version_inner(
         .to_string();
 
     progress_cb("Устанавливаю библиотеки...", 0);
-    _install_libraries(base, &id, &manifest)?;
+    _install_libraries(base, &id, &manifest, progress_cb)?;
 
     if manifest.get("assetIndex").is_some() {
         progress_cb("Загружаю ассеты...", 0);
         let index_json = _get_asset_index(base, &manifest)?;
-        _download_assets(base, &index_json)?;
+        _download_assets(base, &index_json, progress_cb)?;
     }
 
     if let Some(file) = manifest
@@ -151,7 +151,7 @@ fn install_local_version_inner(
 /// каталог инстанса (`instances/<slug>`), а не в дата-директорию лаунчера.
 pub fn ensure_version_installed_in<F>(base: &Path, version: &str, progress_cb: F) -> Result<()>
 where
-    F: Fn(&str, u64) + Send + 'static,
+    F: Fn(&str, u64) + Send + Sync + 'static,
 {
     if is_version_valid(&base, version) {
         // Зеркало ветки `do_version_install` при `is_version_valid == True`:
@@ -187,14 +187,14 @@ where
     }
 
     progress_cb("Устанавливаю библиотеки...", 0);
-    _install_libraries(&base, version, &manifest)?;
+    _install_libraries(&base, version, &manifest, &progress_cb)?;
 
     // Старые версии без `assetIndex` ассетов не имеют (зеркало раннего
     // возврата в `install.install_assets`).
     if manifest.get("assetIndex").is_some() {
         progress_cb("Загружаю ассеты...", 0);
         let index_json = _get_asset_index(&base, &manifest)?;
-        _download_assets(&base, &index_json)?;
+        _download_assets(&base, &index_json, &progress_cb)?;
     }
 
     // Конфиг логирования (зеркало ветки `logging` в `do_version_install`).
@@ -429,7 +429,12 @@ pub fn install_single_library(base: &Path, version: &str, lib: &Value) -> Result
 
 /// Установить все библиотеки манифеста в пуле потоков фиксированного размера
 /// (зеркало `install.install_libraries`, использующего `ThreadPoolExecutor`).
-fn _install_libraries(base: &Path, version: &str, manifest: &Value) -> Result<()> {
+fn _install_libraries(
+    base: &Path,
+    version: &str,
+    manifest: &Value,
+    progress_cb: &(dyn Fn(&str, u64) + Sync),
+) -> Result<()> {
     let Some(libs) = manifest.get("libraries").and_then(|v| v.as_array()) else {
         return Ok(());
     };
@@ -443,6 +448,7 @@ fn _install_libraries(base: &Path, version: &str, manifest: &Value) -> Result<()
 
     std::thread::scope(|scope| {
         let chunk_size = (total + 7) / 8;
+        let step = (total / 20).max(1);
         for chunk in libs.chunks(chunk_size) {
             let chunk: Vec<Value> = chunk.to_vec();
             let base = base.to_path_buf();
@@ -454,7 +460,10 @@ fn _install_libraries(base: &Path, version: &str, manifest: &Value) -> Result<()
                     if let Err(e) = install_single_library(&base, &version, lib) {
                         errors.lock().unwrap().push(e);
                     }
-                    done.fetch_add(1, Ordering::Relaxed);
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % step == 0 || n == total {
+                        progress_cb("Устанавливаю библиотеки...", (n * 100 / total) as u64);
+                    }
                 }
             });
         }
@@ -474,7 +483,11 @@ fn first_error(errors: &Mutex<Vec<StellariaError>>) -> Result<()> {
 }
 /// Скачать все ассеты из индекса (зеркало `install.install_assets`;
 /// раскладка объектов: `assets/objects/<2-символьный префикс>/<hash>`).
-fn _download_assets(base: &Path, index_json: &Value) -> Result<()> {
+fn _download_assets(
+    base: &Path,
+    index_json: &Value,
+    progress_cb: &(dyn Fn(&str, u64) + Sync),
+) -> Result<()> {
     let Some(objects) = index_json.get("objects").and_then(|v| v.as_object()) else {
         return Ok(());
     };
@@ -500,6 +513,7 @@ fn _download_assets(base: &Path, index_json: &Value) -> Result<()> {
 
     std::thread::scope(|scope| {
         let chunk_size = (total + 7) / 8;
+        let step = (total / 20).max(1);
         for chunk in hashes.chunks(chunk_size) {
             let chunk: Vec<String> = chunk.to_vec();
             let base = base.to_path_buf();
@@ -508,7 +522,10 @@ fn _download_assets(base: &Path, index_json: &Value) -> Result<()> {
             scope.spawn(move || {
                 for hash in &chunk {
                     if hash.len() < 2 {
-                        done.fetch_add(1, Ordering::Relaxed);
+                        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n % step == 0 || n == total {
+                            progress_cb("Загружаю ассеты...", (n * 100 / total) as u64);
+                        }
                         continue;
                     }
                     let prefix = &hash[..2];
@@ -520,14 +537,20 @@ fn _download_assets(base: &Path, index_json: &Value) -> Result<()> {
                     // Уже скачанный валидный файл пропускаем (зеркало раннего
                     // возврата `_helper.download_file` при совпадении sha1).
                     if dest.is_file() && sha1_matches(&dest, Some(hash.as_str())) {
-                        done.fetch_add(1, Ordering::Relaxed);
+                        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n % step == 0 || n == total {
+                            progress_cb("Загружаю ассеты...", (n * 100 / total) as u64);
+                        }
                         continue;
                     }
                     let url = format!("https://resources.download.minecraft.net/{prefix}/{hash}");
                     if let Err(e) = download_file(&url, &dest, Some(hash.as_str())) {
                         errors.lock().unwrap().push(e);
                     }
-                    done.fetch_add(1, Ordering::Relaxed);
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % step == 0 || n == total {
+                        progress_cb("Загружаю ассеты...", (n * 100 / total) as u64);
+                    }
                 }
             });
         }

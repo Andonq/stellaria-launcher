@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   IconArrowRight,
+  IconBox,
   IconChevronLeft,
   IconChevronRight,
   IconFolder,
@@ -167,9 +168,9 @@ export function LobbyScreen(): React.ReactElement | null {
     ? Number(snapshot?.playtime_by_slug?.[pack.slug] || 0)
     : 0;
 
-  const packName = pack ? pack.name : "All of Create Aeronautics";
-  const packVersion = pack ? pack.mc_version : "1.21.1";
-  const packLoader = pack ? pack.loader : "NeoForge";
+  const packName = pack ? pack.name : "";
+  const packVersion = pack ? pack.mc_version : "";
+  const packLoader = pack ? pack.loader : "";
   const packIconUrl = pack?.icon_url
     ? `${baseUrl}${pack.icon_url}?t=${encodeURIComponent(pack.updated_at || String(pack.revision))}`
     : null;
@@ -254,85 +255,107 @@ export function LobbyScreen(): React.ReactElement | null {
       {/* Row 1: Full-Width Hero Active Modpack Card */}
       <div className="hero-card">
         <div className="hero-card-content">
-          <div className="hero-eyebrow">СЕГОДНЯ ИГРАЕМ</div>
+          <div className="hero-eyebrow">
+            {pack ? "СЕГОДНЯ ИГРАЕМ" : "STELLARIA"}
+          </div>
           <h1 id="dock-pack-name" className="hero-title">
-            {packName}
+            {pack ? packName : "Во что сегодня играем?"}
           </h1>
           <div id="dock-pack-meta" className="hero-meta">
-            <span>{packVersion}</span>
-            <span>·</span>
-            <span>{packLoader}</span>
-            <span>·</span>
-            <span>{fmtPlaytime(playtimeSeconds)} в игре</span>
-            <span>·</span>
-            <span id="dock-status-line" className="hero-meta-status">
-              <span className={`status-dot ${statusTone === "amber" ? "amber" : ""}`} />
-              <span>{statusText}</span>
-            </span>
+            {pack ? (
+              <>
+                <span>{packVersion}</span>
+                <span>·</span>
+                <span>{packLoader}</span>
+                <span>·</span>
+                <span>{fmtPlaytime(playtimeSeconds)} в игре</span>
+                <span>·</span>
+                <span id="dock-status-line" className="hero-meta-status">
+                  <span className={`status-dot ${statusTone === "amber" ? "amber" : ""}`} />
+                  <span>{statusText}</span>
+                </span>
+              </>
+            ) : (
+              <span>Выберите сборку в библиотеке, чтобы начать играть</span>
+            )}
           </div>
 
           <div className="hero-actions" ref={packMenuRef}>
-            <button
-              id="main-play-btn"
-              type="button"
-              className={running ? "btn-primary is-running" : "btn-primary"}
-              onClick={handlePlay}
-            >
-              {running ? <IconStop size={13} /> : <IconPlay size={13} />}
-              <span id="main-play-label">{running ? "Остановить" : "Играть"}</span>
-            </button>
+            {pack ? (
+              <>
+                <button
+                  id="main-play-btn"
+                  type="button"
+                  className={running ? "btn-primary is-running" : "btn-primary"}
+                  onClick={handlePlay}
+                >
+                  {running ? <IconStop size={13} /> : <IconPlay size={13} />}
+                  <span id="main-play-label">{running ? "Остановить" : "Играть"}</span>
+                </button>
 
-            <div className="popover-anchor">
-              <button
-                id="dock-change-pack-btn"
-                type="button"
-                className="btn-secondary"
-                onClick={() => setPackMenuOpen((o) => !o)}
-              >
-                Сменить сборку
-              </button>
+                <div className="popover-anchor">
+                  <button
+                    id="dock-change-pack-btn"
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setPackMenuOpen((o) => !o)}
+                  >
+                    Сменить сборку
+                  </button>
 
-              {packMenuOpen ? (
-                <div id="dock-pack-popover" className="menu-popover under-left">
-                  <div className="menu-popover-head">
-                    <span>Выбор сборки</span>
-                    <button
-                      id="dock-open-library-btn"
-                      type="button"
-                      className="btn-ghost btn-sm"
-                      onClick={() => void openAllPacks()}
-                    >
-                      Все сборки
-                    </button>
-                  </div>
-                  {!modpacks.length ? (
-                    <div className="menu-note">
-                      All of Create Aeronautics · 1.21.1 · NeoForge
+                  {packMenuOpen ? (
+                    <div id="dock-pack-popover" className="menu-popover under-left">
+                      <div className="menu-popover-head">
+                        <span>Выбор сборки</span>
+                        <button
+                          id="dock-open-library-btn"
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => void openAllPacks()}
+                        >
+                          Все сборки
+                        </button>
+                      </div>
+                      {!modpacks.length ? (
+                        <div className="menu-note">
+                          All of Create Aeronautics · 1.21.1 · NeoForge
+                        </div>
+                      ) : (
+                        modpacks.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="menu-row"
+                            onClick={() => {
+                              selectPack(p.id);
+                              setPackMenuOpen(false);
+                            }}
+                          >
+                            <span
+                              className={`status-dot ${p.id === pack?.id ? "" : "muted"}`}
+                            />
+                            <span style={{ flex: 1 }}>{p.name}</span>
+                            <span className="mono" style={{ fontSize: 11, color: "#71717A" }}>
+                              {p.mc_version} · {fmtBytes(p.total_size)}
+                            </span>
+                          </button>
+                        ))
+                      )}
                     </div>
-                  ) : (
-                    modpacks.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className="menu-row"
-                        onClick={() => {
-                          selectPack(p.id);
-                          setPackMenuOpen(false);
-                        }}
-                      >
-                        <span
-                          className={`status-dot ${p.id === pack?.id ? "" : "muted"}`}
-                        />
-                        <span style={{ flex: 1 }}>{p.name}</span>
-                        <span className="mono" style={{ fontSize: 11, color: "#71717A" }}>
-                          {p.mc_version} · {fmtBytes(p.total_size)}
-                        </span>
-                      </button>
-                    ))
-                  )}
+                  ) : null}
                 </div>
-              ) : null}
-            </div>
+              </>
+            ) : (
+              <button
+                id="dock-choose-pack-btn"
+                type="button"
+                className="btn-primary"
+                onClick={() => void openAllPacks()}
+              >
+                <IconBox size={13} />
+                <span>Выбрать сборку</span>
+              </button>
+            )}
 
             <button
               id="hero-pack-settings-btn"

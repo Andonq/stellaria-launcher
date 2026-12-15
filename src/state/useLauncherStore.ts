@@ -176,11 +176,9 @@ export function getSelectedPackFromState(state: {
   selectedPackId: string;
 }): ModpackSummary | null {
   if (!state.modpacks.length) return null;
-  return (
-    state.modpacks.find((p) => p.id === state.selectedPackId) ||
-    state.modpacks[0] ||
-    null
-  );
+  // Только явно выбранная пользователем сборка: без авто-фолбэка на packs[0],
+  // иначе на главной показывается пак, который никогда не выбирали.
+  return state.modpacks.find((p) => p.id === state.selectedPackId) || null;
 }
 
 export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
@@ -715,8 +713,8 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       const data = await api<{ modpacks: ModpackSummary[] }>("/api/modpacks");
       const packs = data.modpacks || [];
       let selId = get().selectedPackId;
-      if (!packs.some((p) => p.id === selId)) {
-        selId = packs[0]?.id || "";
+      if (selId && !packs.some((p) => p.id === selId)) {
+        selId = "";
       }
       const prov = get().snapshot?.auth?.provider;
       set({

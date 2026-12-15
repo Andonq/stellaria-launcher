@@ -429,9 +429,30 @@ impl LauncherRuntime {
     }
 
     pub fn push_progress(&self, msg: &str, pct: u64) {
+        // Подсистемы установки (Java, authlib, загрузчик) исторически шлют
+        // абсолютные проценты своих фаз — не даём полосе откатываться назад:
+        // сообщение обновляем всегда, процент — только вверх.
+        let current = self.progress_pct.load(Ordering::SeqCst);
+        let effective = pct.max(current);
         *self.progress_message.lock().unwrap() = msg.to_string();
-        self.progress_pct.store(pct, Ordering::SeqCst);
-        self.emit("progress", json!({ "message": msg, "percent": pct }));
+        self.progress_pct.store(effective, Ordering::SeqCst);
+        self.emit("progress", json!({ "message": msg, "percent": effective }));
+    }
+
+    /// Ошибка операции: сбрасываем полосу и показываем текст (обходит
+    /// монотонный фильтр `push_progress`).
+    pub fn push_error(&self, msg: &str) {
+        *self.progress_message.lock().unwrap() = msg.to_string();
+        self.progress_pct.store(0, Ordering::SeqCst);
+        self.emit("progress", json!({ "message": msg, "percent": 0 }));
+    }
+
+    /// Сброс перед новой операцией (запуск/синхронизация), чтобы полоса
+    /// начинала с нуля, а не с 100% прошлой операции.
+    pub fn reset_progress(&self) {
+        *self.progress_message.lock().unwrap() = String::new();
+        self.progress_pct.store(0, Ordering::SeqCst);
+        self.emit("progress", json!({ "message": "", "percent": 0 }));
     }
 
     pub fn push_log(&self, line: &str) {
@@ -1851,6 +1872,7 @@ async fn play_modpack(
     }
 
     rt.set_busy(true);
+    rt.reset_progress();
     rt.set_detected_lan_port(None);
     rt.clear_logs();
     let quick_join = body
@@ -1905,7 +1927,7 @@ async fn play_modpack(
             } else {
                 "Ошибка запуска"
             };
-            rt.push_progress(&format!("{prefix}: {e}"), 0);
+            rt.push_error(&format!("{prefix}: {e}"));
             Err(HttpError::from(e))
         }
     }
@@ -1919,6 +1941,7 @@ async fn sync_only(
         return Err(HttpError::new(StatusCode::CONFLICT, "Лаунчер занят"));
     }
     rt.set_busy(true);
+    rt.reset_progress();
     let rt_progress = rt.clone();
     let result = modpack::sync_modpack(
         &rt.api(),
