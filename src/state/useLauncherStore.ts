@@ -171,6 +171,22 @@ function readSkinSeen(): boolean {
   }
 }
 
+// Звук успешной установки сборки (тихий «orb»).
+let installSound: HTMLAudioElement | null = null;
+function playInstallSound() {
+  try {
+    if (installSound) {
+      installSound.pause();
+      installSound.currentTime = 0;
+    }
+    installSound = new Audio("/static/assets/orb.mp3");
+    installSound.volume = 0.35;
+    void installSound.play();
+  } catch {
+    /* звук не критичен для установки */
+  }
+}
+
 export function getSelectedPackFromState(state: {
   modpacks: ModpackSummary[];
   selectedPackId: string;
@@ -787,12 +803,19 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   },
 
   syncPack: async (packId) => {
+    const packBefore = get().modpacks.find((p) => p.id === packId);
+    const wasInstalled = !!packBefore?.installed && !packBefore?.needs_update;
     try {
       const res = await api<{ downloaded_count: number }>(
         `/api/modpacks/${packId}/sync`,
         { method: "POST" }
       );
-      get().showToast(`Синхронизировано! Обновлено файлов: ${res.downloaded_count}`);
+      if (wasInstalled) {
+        get().showToast(`Синхронизировано! Обновлено файлов: ${res.downloaded_count}`);
+      } else {
+        get().showToast("Сборка установлена");
+        playInstallSound();
+      }
       await get().loadModpacks();
       if (get().inspectedPackId === packId && get().activeView === "modpacks") {
         void get().inspectModpack(packId);

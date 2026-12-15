@@ -723,6 +723,15 @@ textarea {
   width: 320px;
 }
 
+/* Поповэр вверх: hero-card режет всё, что уходит вниз (overflow: hidden) */
+.menu-popover.above-left {
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: 320px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
 @keyframes popover-in {
   from {
     opacity: 0;

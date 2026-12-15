@@ -123,6 +123,7 @@ export function LobbyScreen(): React.ReactElement | null {
   const openNewsModal = useLauncherStore((s) => s.openNewsModal);
   const selectPack = useLauncherStore((s) => s.selectPack);
   const playPack = useLauncherStore((s) => s.playPack);
+  const syncPack = useLauncherStore((s) => s.syncPack);
   const stopGame = useLauncherStore((s) => s.stopGame);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
   const openDataDir = useLauncherStore((s) => s.openDataDir);
@@ -186,9 +187,11 @@ export function LobbyScreen(): React.ReactElement | null {
     statusText = "Доступно обновление";
     statusTone = "amber";
   } else if (pack && !pack.installed) {
-    statusText = "Установится при запуске";
+    statusText = "Не установлена";
     statusTone = "amber";
   }
+
+  const installedOk = !!pack && pack.installed && !pack.needs_update;
 
   const handlePlay = () => {
     if (running) {
@@ -196,6 +199,10 @@ export function LobbyScreen(): React.ReactElement | null {
       return;
     }
     if (pack) {
+      if (!installedOk) {
+        showToast("Сборка не установлена — сначала нажмите «Установить»");
+        return;
+      }
       void playPack(pack.id);
       return;
     }
@@ -283,28 +290,67 @@ export function LobbyScreen(): React.ReactElement | null {
           <div className="hero-actions" ref={packMenuRef}>
             {pack ? (
               <>
-                <button
-                  id="main-play-btn"
-                  type="button"
-                  className={running ? "btn-primary is-running" : "btn-primary"}
-                  onClick={handlePlay}
-                >
-                  {running ? <IconStop size={13} /> : <IconPlay size={13} />}
-                  <span id="main-play-label">{running ? "Остановить" : "Играть"}</span>
-                </button>
+                {running ? (
+                  <button
+                    id="main-play-btn"
+                    type="button"
+                    className="btn-primary is-running"
+                    onClick={handlePlay}
+                  >
+                    <IconStop size={13} />
+                    <span id="main-play-label">Остановить</span>
+                  </button>
+                ) : !installedOk ? (
+                  <>
+                    <button
+                      id="main-install-btn"
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => void syncPack(pack.id)}
+                    >
+                      <IconArrowRight size={13} />
+                      <span>{pack.needs_update ? "Обновить" : "Установить"}</span>
+                    </button>
+                    <button
+                      id="main-play-btn"
+                      type="button"
+                      className="btn-secondary"
+                      onClick={handlePlay}
+                    >
+                      <IconPlay size={13} />
+                      <span id="main-play-label">Играть</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    id="main-play-btn"
+                    type="button"
+                    className="btn-primary"
+                    onClick={handlePlay}
+                  >
+                    <IconPlay size={13} />
+                    <span id="main-play-label">Играть</span>
+                  </button>
+                )}
 
                 <div className="popover-anchor">
                   <button
                     id="dock-change-pack-btn"
                     type="button"
                     className="btn-secondary"
-                    onClick={() => setPackMenuOpen((o) => !o)}
+                    onClick={() => {
+                      const next = !packMenuOpen;
+                      setPackMenuOpen(next);
+                      if (next && backendReachable && !modpacks.length) {
+                        void loadModpacks();
+                      }
+                    }}
                   >
                     Сменить сборку
                   </button>
 
                   {packMenuOpen ? (
-                    <div id="dock-pack-popover" className="menu-popover under-left">
+                    <div id="dock-pack-popover" className="menu-popover above-left">
                       <div className="menu-popover-head">
                         <span>Выбор сборки</span>
                         <button
@@ -318,7 +364,7 @@ export function LobbyScreen(): React.ReactElement | null {
                       </div>
                       {!modpacks.length ? (
                         <div className="menu-note">
-                          All of Create Aeronautics · 1.21.1 · NeoForge
+                          Список пуст — загляните в библиотеку сборок
                         </div>
                       ) : (
                         modpacks.map((p) => (
