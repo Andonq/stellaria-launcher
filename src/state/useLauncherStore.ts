@@ -818,17 +818,19 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   },
 
   uninstallPack: async (slug, name) => {
+    get().showToast(`Удаление сборки «${name}»…`);
     try {
       await api(`/api/modpacks/${encodeURIComponent(slug)}/uninstall`, {
         method: "POST",
       });
-      get().showToast(`Сборка «${name}» удалена`);
-      await get().loadModpacks();
+      get().showToast(`Готово: сборка «${name}» удалена`);
     } catch (err) {
       get().showToast(
         `Ошибка удаления: ${err instanceof Error ? err.message : String(err)}`
       );
+      return;
     }
+    await get().loadModpacks();
   },
 
   clearConsoleLogs: () => {

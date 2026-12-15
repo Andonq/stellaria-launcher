@@ -151,6 +151,8 @@ export function ModpacksScreen(): React.ReactElement | null {
   const [search, setSearch] = useState("");
   // Подтверждение удаления в два клика: иконка корзины → «Удалить?».
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
+  // Сборка сейчас удаляется — на карточке показываем «Удаляем…».
+  const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
 
   useEffect(() => {
     if (!confirmDeleteSlug) return;
@@ -338,14 +340,27 @@ export function ModpacksScreen(): React.ReactElement | null {
                       ) : null}
 
                       {p.installed && backendReachable ? (
-                        confirmDeleteSlug === p.slug ? (
+                        deletingSlug === p.slug ? (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm btn-danger-ghost"
+                            disabled
+                            title="Идёт удаление сборки"
+                          >
+                            <IconTrash size={13} />
+                            <span>Удаляем…</span>
+                          </button>
+                        ) : confirmDeleteSlug === p.slug ? (
                           <button
                             type="button"
                             className="btn-secondary btn-sm btn-danger-ghost"
                             title="Нажмите ещё раз, чтобы удалить сборку"
                             onClick={() => {
                               setConfirmDeleteSlug(null);
-                              void uninstallPack(p.slug, p.name);
+                              setDeletingSlug(p.slug);
+                              void uninstallPack(p.slug, p.name).finally(() =>
+                                setDeletingSlug(null)
+                              );
                             }}
                           >
                             <IconTrash size={13} />

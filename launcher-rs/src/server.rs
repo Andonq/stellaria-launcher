@@ -2257,7 +2257,14 @@ async fn uninstall_modpack(
             ));
         }
     }
-    crate::uninstall::delete_instance(&slug)
+    // Удаляем в blocking-пуле: стирание большого каталога и вызов reg.exe
+    // не должны блокировать async-воркер axum.
+    let slug_bg = slug.clone();
+    tokio::task::spawn_blocking(move || crate::uninstall::delete_instance(&slug_bg))
+        .await
+        .map_err(|e| {
+            HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        })?
         .map_err(|e| HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     tracing::info!("Сборка удалена: {slug}");
     rt.push_progress(&format!("Сборка «{slug}» удалена"), 100);

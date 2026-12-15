@@ -45,3 +45,4 @@ Thumbs.db
 # Dev server logs
 /vite_dev.log
 *.log
+build_out.txt
