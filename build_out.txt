@@ -1,7 +1,0 @@
-   Compiling stellaria-loader v1.2.2 (D:\Stellaria Launcher\loader-rs)
-   Compiling stellaria-launcher v1.2.2 (D:\Stellaria Launcher\launcher-rs)
-    Finished `release` profile [optimized] target(s) in 17.55s
-LAUNCHER_OK  
-   Compiling stellaria-loader v1.2.2 (D:\Stellaria Launcher\loader-rs)
-    Finished `release` profile [optimized] target(s) in 3.77s
-LOADER_OK  
