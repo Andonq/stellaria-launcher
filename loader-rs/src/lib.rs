@@ -42,6 +42,16 @@ pub struct ReleaseInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LoaderConfig {
     pub install_dir: String,
+    /// Выбор пользователя: создавать ярлык на рабочем столе.
+    #[serde(default = "default_true")]
+    pub desktop_shortcut: bool,
+    /// Выбор пользователя: копировать ярлык в папку закреплённых панели задач.
+    #[serde(default = "default_true")]
+    pub taskbar_shortcut: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub fn default_install_dir() -> PathBuf {
@@ -90,14 +100,25 @@ pub fn load_saved_install_dir_from(cfg_path: &Path) -> PathBuf {
     default_install_dir()
 }
 
-pub fn save_install_dir_to(cfg_path: &Path, dir: &Path) -> std::io::Result<()> {
+pub fn save_install_dir_to(cfg_path: &Path, dir: &Path, desktop: bool, taskbar: bool) -> std::io::Result<()> {
     if let Some(parent) = cfg_path.parent() {
         fs::create_dir_all(parent)?;
     }
     let cfg = LoaderConfig {
         install_dir: dir.display().to_string(),
+        desktop_shortcut: desktop,
+        taskbar_shortcut: taskbar,
     };
     fs::write(cfg_path, serde_json::to_string_pretty(&cfg).unwrap_or_default())
+}
+
+/// Прочитать сохранённый выбор ярлыков (по умолчанию оба включены).
+pub fn read_shortcut_opts(cfg_path: &Path) -> (bool, bool) {
+    fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<LoaderConfig>(&t).ok())
+        .map(|c| (c.desktop_shortcut, c.taskbar_shortcut))
+        .unwrap_or((true, true))
 }
 
 /// Каталог установки лаунчера: сохранённый пользователем путь или `%LOCALAPPDATA%\Programs\Stellaria`.
@@ -105,8 +126,8 @@ pub fn get_data_dir() -> PathBuf {
     load_saved_install_dir_from(&loader_config_path())
 }
 
-pub fn save_install_dir(dir: &Path) -> std::io::Result<()> {
-    save_install_dir_to(&loader_config_path(), dir)
+pub fn save_install_dir(dir: &Path, desktop: bool, taskbar: bool) -> std::io::Result<()> {
+    save_install_dir_to(&loader_config_path(), dir, desktop, taskbar)
 }
 
 pub fn get_install_dir(base_dir: &Path) -> PathBuf {
@@ -116,6 +137,90 @@ pub fn get_install_dir(base_dir: &Path) -> PathBuf {
         let _ = fs::remove_file(old_exe);
     }
     base_dir.to_path_buf()
+}
+
+/// Остановить запущенный лаунчер перед распаковкой обновления: иначе
+/// `StellariaLauncher.exe` держится процессом и обновление превращается в
+/// «новый ui + старый exe» (сервер без /api/update/* отвечает HTML с кодом 200).
+fn kill_running_launcher() {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "StellariaLauncher.exe"])
+            .output();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Создать ярлык «Stellaria Launcher» на рабочем столе и/или скопировать его
+/// в папку закреплённых ярлыков панели задач (`User Pinned\TaskBar`).
+/// Примечание: на Windows 11 Microsoft не даёт программно закреплять значки на
+/// панели задач, поэтому `.lnk` кладётся в папку закреплённых; если система не
+/// подхватит его автоматически, ярлык можно закрепить вручную (ПКМ по значку
+/// лаунчера на панели задач → «Закрепить на панели задач»).
+pub fn create_shortcuts(exe_path: &Path, desktop: bool, taskbar: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if !desktop && !taskbar {
+            return Ok(());
+        }
+        let exe = exe_path.to_string_lossy().replace('\'', "''");
+        let desk_flag = if desktop { "$true" } else { "$false" };
+        let task_flag = if taskbar { "$true" } else { "$false" };
+        let script = format!(
+            "$ErrorActionPreference='Stop';\
+$ws=New-Object -ComObject WScript.Shell;\
+$exe='{exe}';\
+$lnks=@();\
+if ({desk_flag}) {{ $lnks += Join-Path ([Environment]::GetFolderPath('Desktop')) 'Stellaria Launcher.lnk' }};\
+if ({task_flag}) {{\
+$tp=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar';\
+if (-not (Test-Path $tp)) {{ New-Item -ItemType Directory -Path $tp -Force | Out-Null }};\
+$lnks += Join-Path $tp 'Stellaria Launcher.lnk'\
+}};\
+foreach ($l in $lnks) {{\
+$sc=$ws.CreateShortcut($l);\
+$sc.TargetPath=$exe;\
+$sc.WorkingDirectory=[IO.Path]::GetDirectoryName($exe);\
+$sc.IconLocation=$exe+',0';\
+$sc.Description='Stellaria Launcher';\
+$sc.Save()\
+}}"
+        );
+        run_powershell_silent(&script)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe_path, desktop, taskbar);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn run_powershell_silent(script: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .output()
+        .map_err(|e| format!("не удалось запустить PowerShell: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "PowerShell вернул код {}: {}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
 }
 
 pub fn read_loader_state(state_path: &Path) -> Option<LoaderState> {
@@ -420,6 +525,7 @@ where
                 return Ok(exe_path);
             }
 
+            kill_running_launcher();
             progress_cb(&format!("Загрузка обновления {}...", rel.tag_name), 15);
             let tag_label = rel.tag_name.clone();
             let (sha, size) = download_and_install_zip(
@@ -462,6 +568,7 @@ where
                 return Ok(exe_path);
             }
             progress_cb("Резервная загрузка с GitHub Releases...", 18);
+            kill_running_launcher();
             let (sha, size) = download_and_install_zip(
                 &dl_client,
                 fallback_direct_url,
@@ -656,7 +763,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cfg_path = tmp.path().join("loader_config.json");
         let chosen = tmp.path().join("Games").join("StellariaCustom");
-        save_install_dir_to(&cfg_path, &chosen).unwrap();
+        save_install_dir_to(&cfg_path, &chosen, true, true).unwrap();
         let loaded = load_saved_install_dir_from(&cfg_path);
         assert_eq!(loaded, chosen);
     }

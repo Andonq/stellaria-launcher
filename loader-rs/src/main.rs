@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use stellaria_loader::{
-    ensure_latest_launcher, get_data_dir, save_install_dir, DEFAULT_DIRECT_DOWNLOAD_URL,
-    DEFAULT_RELEASES_API_URL, LAUNCHER_EXE_NAME,
+    create_shortcuts, ensure_latest_launcher, get_data_dir, loader_config_path,
+    read_shortcut_opts, save_install_dir, DEFAULT_DIRECT_DOWNLOAD_URL, DEFAULT_RELEASES_API_URL,
+    LAUNCHER_EXE_NAME,
 };
 
 fn spawn_launcher(exe_path: &PathBuf) -> Result<(), String> {
@@ -141,8 +142,15 @@ fn pick_folder_dialog(initial_dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn loader_html(initial_dir: &Path, already_installed: bool) -> String {
+fn loader_html(
+    initial_dir: &Path,
+    already_installed: bool,
+    opt_desktop: bool,
+    opt_taskbar: bool,
+) -> String {
     use base64::Engine;
+    let desk_attr = if opt_desktop { "checked" } else { "" };
+    let task_attr = if opt_taskbar { "checked" } else { "" };
     let icon_b64 = base64::engine::general_purpose::STANDARD.encode(APP_ICON_PNG);
     let initial_json = serde_json::to_string(&initial_dir.display().to_string())
         .unwrap_or_else(|_| "\"\"".to_string());
@@ -190,6 +198,9 @@ fn loader_html(initial_dir: &Path, already_installed: bool) -> String {
   input[type="text"]:focus {{ border-color: #3be2f5; }}
   input[type="text"]:disabled {{ opacity: 0.6; }}
   .hint {{ font-size: 11px; color: #94a3b8; margin-top: 5px; }}
+  .opts {{ display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }}
+  .opt {{ display: flex; align-items: center; gap: 8px; font-size: 12px; color: #cbd5e1; cursor: pointer; user-select: none; }}
+  .opt input {{ accent-color: #3be2f5; width: 14px; height: 14px; }}
   .status-row {{ display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; margin-bottom: 7px; gap: 10px; }}
   #status {{ color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   #pct {{ color: #3be2f5; font-weight: 700; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
@@ -235,6 +246,10 @@ fn loader_html(initial_dir: &Path, already_installed: bool) -> String {
         <button id="browse-btn" type="button" onclick="onBrowse()">Обзор...</button>
       </div>
       <div class="hint" id="hint">{hint_text}</div>
+      <div class="opts">
+        <label class="opt"><input id="opt-desktop" type="checkbox" {desk_attr} /> Ярлык на рабочем столе</label>
+        <label class="opt"><input id="opt-taskbar" type="checkbox" {task_attr} /> Закрепить на панели задач</label>
+      </div>
     </div>
 
     <div>
@@ -272,7 +287,9 @@ fn loader_html(initial_dir: &Path, already_installed: bool) -> String {
     document.getElementById('err-box').style.display = 'none';
     document.getElementById('progress-block').style.display = 'block';
     setBusy(true);
-    window.ipc.postMessage('start:' + p);
+    var d = document.getElementById('opt-desktop').checked ? '1' : '0';
+    var t = document.getElementById('opt-taskbar').checked ? '1' : '0';
+    window.ipc.postMessage('start:' + p + '|' + d + '|' + t);
   }}
 
   window.__setDir = function(p) {{
@@ -303,9 +320,14 @@ fn loader_html(initial_dir: &Path, already_installed: bool) -> String {
 }
 
 #[cfg(windows)]
-fn start_update_worker(install_dir: PathBuf, proxy: winit::event_loop::EventLoopProxy<LoaderEvent>) {
+fn start_update_worker(
+    install_dir: PathBuf,
+    desktop: bool,
+    taskbar: bool,
+    proxy: winit::event_loop::EventLoopProxy<LoaderEvent>,
+) {
     std::thread::spawn(move || {
-        let _ = save_install_dir(&install_dir);
+        let _ = save_install_dir(&install_dir, desktop, taskbar);
         let res = ensure_latest_launcher(
             &install_dir,
             DEFAULT_RELEASES_API_URL,
@@ -319,6 +341,8 @@ fn start_update_worker(install_dir: PathBuf, proxy: winit::event_loop::EventLoop
         );
         match res {
             Ok(exe_path) => {
+                // Ярлыки — best effort: ошибка не должна мешать запуску.
+                let _ = create_shortcuts(&exe_path, desktop, taskbar);
                 let _ = proxy.send_event(LoaderEvent::Ready(exe_path));
             }
             Err(err) => {
@@ -338,7 +362,7 @@ fn run_gui_loader() {
     };
 
     const W: f64 = 520.0;
-    const H: f64 = 310.0;
+    const H: f64 = 352.0;
 
     struct App {
         proxy: EventLoopProxy<LoaderEvent>,
@@ -357,6 +381,7 @@ fn run_gui_loader() {
             let initial_dir = get_data_dir();
             let already_installed = initial_dir.join(LAUNCHER_EXE_NAME).is_file()
                 && initial_dir.join("ui").join("index.html").is_file();
+            let (opt_desktop, opt_taskbar) = read_shortcut_opts(&loader_config_path());
 
             let mut attrs = Window::default_attributes()
                 .with_title("Stellaria Loader")
@@ -406,7 +431,12 @@ fn run_gui_loader() {
             let ipc_proxy = self.proxy.clone();
             let webview = match wry::WebViewBuilder::new()
                 .with_background_color((7, 8, 17, 255))
-                .with_html(loader_html(&initial_dir, already_installed))
+                .with_html(loader_html(
+                    &initial_dir,
+                    already_installed,
+                    opt_desktop,
+                    opt_taskbar,
+                ))
                 .with_ipc_handler(move |req| {
                     let body = req.body().as_str();
                     if let Some(cur) = body.strip_prefix("browse:") {
@@ -430,14 +460,17 @@ fn run_gui_loader() {
                                 ));
                             }
                         });
-                    } else if let Some(path_str) = body.strip_prefix("start:") {
-                        let chosen = PathBuf::from(path_str.trim());
+                    } else if let Some(rest) = body.strip_prefix("start:") {
+                        let mut it = rest.split('|');
+                        let chosen = PathBuf::from(it.next().unwrap_or("").trim());
+                        let desk = it.next().map(|v| v.trim() == "1").unwrap_or(true);
+                        let task = it.next().map(|v| v.trim() == "1").unwrap_or(true);
                         if !chosen.as_os_str().is_empty() {
                             let _ = ipc_proxy.send_event(LoaderEvent::Progress {
                                 msg: "Проверка обновлений Stellaria...".to_string(),
                                 pct: 5,
                             });
-                            start_update_worker(chosen, ipc_proxy.clone());
+                            start_update_worker(chosen, desk, task, ipc_proxy.clone());
                         }
                     } else if body == "close" {
                         std::process::exit(0);
