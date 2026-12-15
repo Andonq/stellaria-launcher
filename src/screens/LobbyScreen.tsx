@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   IconArrowRight,
   IconBox,
@@ -11,7 +11,7 @@ import {
   IconTrash,
 } from "../components/Icons";
 import { SkinStage } from "../components/SkinStage";
-import { fmtBytes, fmtPlaytime, fmtShortDate } from "../lib/api";
+import { fmtPlaytime, fmtShortDate } from "../lib/api";
 import {
   getSelectedPackFromState,
   HOME_POSE_LABELS,
@@ -122,7 +122,6 @@ export function LobbyScreen(): React.ReactElement | null {
   const loadRooms = useLauncherStore((s) => s.loadRooms);
   const refreshSystemInfo = useLauncherStore((s) => s.refreshSystemInfo);
   const openNewsModal = useLauncherStore((s) => s.openNewsModal);
-  const selectPack = useLauncherStore((s) => s.selectPack);
   const playPack = useLauncherStore((s) => s.playPack);
   const syncPack = useLauncherStore((s) => s.syncPack);
   const uninstallPack = useLauncherStore((s) => s.uninstallPack);
@@ -134,24 +133,8 @@ export function LobbyScreen(): React.ReactElement | null {
   const setPose = useLauncherStore((s) => s.setPose);
   const showToast = useLauncherStore((s) => s.showToast);
 
-  const [packMenuOpen, setPackMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const packMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
-      if (
-        packMenuOpen &&
-        packMenuRef.current &&
-        !packMenuRef.current.contains(e.target as Node)
-      ) {
-        setPackMenuOpen(false);
-      }
-    };
-    document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
-  }, [packMenuOpen]);
 
   // При смене выбранной сборки сбрасываем подтверждение удаления.
   useEffect(() => {
@@ -262,7 +245,6 @@ export function LobbyScreen(): React.ReactElement | null {
   };
 
   const openAllPacks = async () => {
-    setPackMenuOpen(false);
     setModpacksMode("library");
     setActiveView("modpacks", "tile-modpacks");
     if (backendReachable) await loadModpacks();
@@ -308,7 +290,7 @@ export function LobbyScreen(): React.ReactElement | null {
             )}
           </div>
 
-          <div className="hero-actions" ref={packMenuRef}>
+          <div className="hero-actions">
             {pack ? (
               <>
                 {running ? (
@@ -389,63 +371,16 @@ export function LobbyScreen(): React.ReactElement | null {
                   </>
                 )}
 
-                <div className="popover-anchor">
-                  <button
-                    id="dock-change-pack-btn"
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => {
-                      const next = !packMenuOpen;
-                      setPackMenuOpen(next);
-                      if (next && backendReachable && !modpacks.length) {
-                        void loadModpacks();
-                      }
-                    }}
-                  >
-                    Сменить сборку
-                  </button>
-
-                  {packMenuOpen ? (
-                    <div id="dock-pack-popover" className="menu-popover above-left">
-                      <div className="menu-popover-head">
-                        <span>Выбор сборки</span>
-                        <button
-                          id="dock-open-library-btn"
-                          type="button"
-                          className="btn-ghost btn-sm"
-                          onClick={() => void openAllPacks()}
-                        >
-                          Все сборки
-                        </button>
-                      </div>
-                      {!modpacks.length ? (
-                        <div className="menu-note">
-                          Список пуст — загляните в библиотеку сборок
-                        </div>
-                      ) : (
-                        modpacks.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            className="menu-row"
-                            onClick={() => {
-                              selectPack(p.id);
-                              setPackMenuOpen(false);
-                            }}
-                          >
-                            <span
-                              className={`status-dot ${p.id === pack?.id ? "" : "muted"}`}
-                            />
-                            <span style={{ flex: 1 }}>{p.name}</span>
-                            <span className="mono" style={{ fontSize: 11, color: "#71717A" }}>
-                              {p.mc_version} · {fmtBytes(p.total_size)}
-                            </span>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  ) : null}
-                </div>
+                <button
+                  id="dock-change-pack-btn"
+                  type="button"
+                  className="btn-icon"
+                  title="Сменить сборку — открыть библиотеку сборок"
+                  aria-label="Сменить сборку"
+                  onClick={() => void openAllPacks()}
+                >
+                  <IconBox size={16} />
+                </button>
               </>
             ) : (
               <button
