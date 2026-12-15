@@ -1,3 +1,0 @@
-﻿    Finished `release` profile [optimized] target(s) in 3.34s
-LD_OK  
-ALL_DONE 

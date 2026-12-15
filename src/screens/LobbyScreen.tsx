@@ -8,6 +8,7 @@ import {
   IconPlay,
   IconSettings,
   IconStop,
+  IconTrash,
 } from "../components/Icons";
 import { SkinStage } from "../components/SkinStage";
 import { fmtBytes, fmtPlaytime, fmtShortDate } from "../lib/api";
@@ -124,6 +125,7 @@ export function LobbyScreen(): React.ReactElement | null {
   const selectPack = useLauncherStore((s) => s.selectPack);
   const playPack = useLauncherStore((s) => s.playPack);
   const syncPack = useLauncherStore((s) => s.syncPack);
+  const uninstallPack = useLauncherStore((s) => s.uninstallPack);
   const stopGame = useLauncherStore((s) => s.stopGame);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
   const openDataDir = useLauncherStore((s) => s.openDataDir);
@@ -133,6 +135,8 @@ export function LobbyScreen(): React.ReactElement | null {
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [packMenuOpen, setPackMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const packMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -148,6 +152,11 @@ export function LobbyScreen(): React.ReactElement | null {
     document.addEventListener("click", onDocClick);
     return () => document.removeEventListener("click", onDocClick);
   }, [packMenuOpen]);
+
+  // При смене выбранной сборки сбрасываем подтверждение удаления.
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [selectedPackId]);
 
   if (activeView !== "lobby") {
     return null;
@@ -211,6 +220,18 @@ export function LobbyScreen(): React.ReactElement | null {
       return;
     }
     showToast("Выберите или загрузите сборку для запуска");
+  };
+
+  // Удаление сборки из лобби: два клика по мусорке (как в библиотеке сборок).
+  const handleDeleteClick = () => {
+    if (!pack || deleting) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setConfirmDelete(false);
+    setDeleting(true);
+    void uninstallPack(pack.slug, pack.name).finally(() => setDeleting(false));
   };
 
   const handleOpenFolder = () => {
@@ -300,37 +321,72 @@ export function LobbyScreen(): React.ReactElement | null {
                     <IconStop size={13} />
                     <span id="main-play-label">Остановить</span>
                   </button>
+                ) : isInstalling ? (
+                  <button
+                    id="main-install-btn"
+                    type="button"
+                    className="btn-primary"
+                    disabled
+                    title="Идёт установка сборки"
+                  >
+                    <IconArrowRight size={13} />
+                    <span>Устанавливается… {progressPct}%</span>
+                  </button>
                 ) : !installedOk ? (
+                  <button
+                    id="main-install-btn"
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => void syncPack(pack.id)}
+                  >
+                    <IconArrowRight size={13} />
+                    <span>{pack.needs_update ? "Обновить" : "Установить"}</span>
+                  </button>
+                ) : (
                   <>
-                    <button
-                      id="main-install-btn"
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => void syncPack(pack.id)}
-                    >
-                      <IconArrowRight size={13} />
-                      <span>{pack.needs_update ? "Обновить" : "Установить"}</span>
-                    </button>
                     <button
                       id="main-play-btn"
                       type="button"
-                      className="btn-secondary"
+                      className="btn-primary"
                       onClick={handlePlay}
                     >
                       <IconPlay size={13} />
                       <span id="main-play-label">Играть</span>
                     </button>
+                    {backendReachable ? (
+                      deleting ? (
+                        <button
+                          type="button"
+                          className="btn-icon btn-sm"
+                          disabled
+                          title="Идёт удаление сборки"
+                          aria-label="Идёт удаление сборки"
+                        >
+                          <IconTrash size={14} />
+                        </button>
+                      ) : confirmDelete ? (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm btn-danger-ghost"
+                          title="Нажмите ещё раз, чтобы удалить сборку"
+                          onClick={handleDeleteClick}
+                        >
+                          <IconTrash size={13} />
+                          <span>Удалить?</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          title="Удалить сборку (нужно два клика)"
+                          aria-label={`Удалить ${packName}`}
+                          onClick={handleDeleteClick}
+                        >
+                          <IconTrash size={15} />
+                        </button>
+                      )
+                    ) : null}
                   </>
-                ) : (
-                  <button
-                    id="main-play-btn"
-                    type="button"
-                    className="btn-primary"
-                    onClick={handlePlay}
-                  >
-                    <IconPlay size={13} />
-                    <span id="main-play-label">Играть</span>
-                  </button>
                 )}
 
                 <div className="popover-anchor">

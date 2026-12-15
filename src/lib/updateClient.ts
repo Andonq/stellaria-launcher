@@ -56,13 +56,25 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
     };
   }
   const resp = await fetch("/api/update/check", { method: "POST" });
-  if (!resp.ok) throw new Error(`Проверка обновлений не удалась: HTTP ${resp.status}`);
-  const raw = (await resp.json()) as {
+  const text = await resp.text();
+  let raw: {
     current_version: string;
     up_to_date: boolean;
     latest: { version: string; body: string | null; size: number } | null;
     error: string | null;
   };
+  try {
+    raw = JSON.parse(text) as typeof raw;
+  } catch {
+    // Бэкенд вернул не JSON (например, HTML-заглушку со старой версии exe).
+    throw new Error(
+      `Проверка обновлений не удалась: сервер вернул не JSON (HTTP ${resp.status}). ` +
+        "Перезапустите лаунчер через StellariaLoader — он переустановит актуальную версию.",
+    );
+  }
+  if (!resp.ok) {
+    throw new Error(raw.error ?? `Проверка обновлений не удалась: HTTP ${resp.status}`);
+  }
   if (raw.error) throw new Error(raw.error);
   return {
     currentVersion: raw.current_version,
@@ -75,7 +87,16 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
 export async function startUpdateDownload(): Promise<void> {
   const resp = await fetch("/api/update/download", { method: "POST" });
   if (!resp.ok) {
-    const body = (await resp.json().catch(() => null)) as { error?: string } | null;
+    const body = (await resp
+      .text()
+      .then((t) => {
+        try {
+          return JSON.parse(t) as { error?: string };
+        } catch {
+          return null;
+        }
+      })
+      .catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `Не удалось начать обновление: HTTP ${resp.status}`);
   }
 }
