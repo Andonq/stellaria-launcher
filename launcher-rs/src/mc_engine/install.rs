@@ -448,7 +448,9 @@ fn _install_libraries(
 
     std::thread::scope(|scope| {
         let chunk_size = (total + 7) / 8;
-        let step = (total / 20).max(1);
+        // Шаг чаще прежнего (каждые ~2.5% вместо ~5%), чтобы UI не «застывал»
+        // на длительных фазах установки.
+        let step = (total / 40).max(1);
         for chunk in libs.chunks(chunk_size) {
             let chunk: Vec<Value> = chunk.to_vec();
             let base = base.to_path_buf();
@@ -513,7 +515,9 @@ fn _download_assets(
 
     std::thread::scope(|scope| {
         let chunk_size = (total + 7) / 8;
-        let step = (total / 20).max(1);
+        // Шаг чаще прежнего (каждые ~2.5% вместо ~5%), чтобы UI не «застывал»
+        // на длительной фазе загрузки ассетов.
+        let step = (total / 40).max(1);
         for chunk in hashes.chunks(chunk_size) {
             let chunk: Vec<String> = chunk.to_vec();
             let base = base.to_path_buf();

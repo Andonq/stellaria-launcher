@@ -20,6 +20,14 @@ fn blocking_client() -> &'static reqwest::blocking::Client {
     CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .user_agent("Stellaria-Launcher (rust)")
+            // Защита от «мёртвых» соединений: без этих опций зависший
+            // коннект (прокси, VPN, потеря пакета) вешает установку навсегда —
+            // прогресс замирает и остаётся только перезапускать лаунчер.
+            // `tcp_keepalive` заставляет ядро detect'ить умершее TCP-соединение
+            // (keepalive-после-простоя + ретраи), а не ждать вечно; общий
+            // `timeout` сознательно не ставим — он ограничил бы и крупные файлы.
+            .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Some(Duration::from_secs(30)))
             .build()
             .expect("build shared reqwest blocking client")
     })
@@ -27,7 +35,9 @@ fn blocking_client() -> &'static reqwest::blocking::Client {
 
 /// Sleep that does not block the async runtime (used inside blocking contexts).
 fn retry_sleep(attempt: u32) {
-    std::thread::sleep(Duration::from_millis(attempt.min(4) as u64 * 100));
+    // Экспоненциальный backoff (0.1, 0.2, 0.4, 0.8 с): при сетевых сбоях
+    // мгновенные повторные попытки обычно тоже падают.
+    std::thread::sleep(Duration::from_millis(100u64.saturating_mul(1u64 << attempt.min(3))));
 }
 
 /// Download `url` to `path`. Mirrors `_helper.download_file`.

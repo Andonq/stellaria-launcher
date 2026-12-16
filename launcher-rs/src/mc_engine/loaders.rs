@@ -30,6 +30,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use regex::Regex;
 use serde_json::Value;
@@ -66,23 +67,83 @@ fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Запустить команду с проверкой кода возврата (зеркало
-/// `subprocess.run(..., check=True, stdout=PIPE, stderr=PIPE)`).
-fn run_checked(cmd: &mut Command, command_desc: &str) -> Result<()> {
+/// Запустить дочерний процесс с живым стримингом stdout/stderr в
+/// прогресс-колбэк (по строке) — вместо молчаливого `cmd.output()`.
+///
+/// Нужно для инсталлеров мод-загрузчиков: NeoForge/Forge-инсталляторы
+/// печатают этапы установки в консоль, а `cmd.output()` копит весь вывод до
+/// завершения — UI на всё это время показывает статичное «Running installer»
+/// и выглядит зависшим. Вывод стримится построчно, коды возврата и
+/// diagnostics (stderr при ненулевом коде) сохраняются как в `run_checked`.
+fn run_checked_streamed(
+    cmd: &mut Command,
+    command_desc: &str,
+    progress: &Option<LoaderProgress>,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
     hide_window(cmd);
-    let output = cmd.output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let details = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+
+    let child_out = child.stdout.take();
+    let child_err = child.stderr.take();
+
+    // Колбэк прогресса переносим в 'static-обёртку для стриминг-потоков.
+    let progress_cb: Option<LoaderProgress> = progress.as_ref().map(Arc::clone);
+
+    let out_handle = std::thread::spawn(move || {
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(out) = child_out {
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(cb) = progress_cb.as_ref() {
+                    cb(trimmed, 0);
+                }
+                if lines.len() < 50 {
+                    lines.push(trimmed.to_string());
+                }
+            }
+        }
+        lines
+    });
+    let err_lines = std::thread::spawn(move || {
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(err) = child_err {
+            for line in BufReader::new(err).lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && lines.len() < 50 {
+                    lines.push(trimmed.to_string());
+                }
+            }
+        }
+        lines
+    });
+
+    let status = child.wait()?;
+    let out_lines = out_handle.join().unwrap_or_default();
+    let err_join = err_lines.join();
+
+    if !status.success() {
+        // Diagnostics: stderr в приоритете, иначе stdout (как в `run_checked`).
+        let err_lines = err_join.unwrap_or_default();
+        let details = if !err_lines.is_empty() {
+            err_lines.join("\n")
+        } else if !out_lines.is_empty() {
+            out_lines.join("\n")
         } else {
-            stdout.trim().to_string()
+            String::new()
         };
         return Err(Error::Process {
             command: command_desc.to_string(),
             details: if details.is_empty() {
-                format!(" (exit code: {:?})", output.status.code())
+                format!(" (exit code: {:?})", status.code())
             } else {
                 format!(": {details}")
             },
@@ -115,6 +176,9 @@ pub fn get_loader_name(loader_id: &str) -> Option<&'static str> {
 fn http_get_text(url: &str) -> Result<String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent("Stellaria-Launcher (rust)")
+        // Тайм-ауты от зависших соединений (см. `download.rs::blocking_client`).
+        .connect_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .build()
         .map_err(Error::Http)?;
     let resp = client.get(url).send().map_err(Error::Http)?;
@@ -308,7 +372,7 @@ fn fq_install(
     let mut cmd = Command::new(&java_str);
     cmd.args(&args).current_dir(temp.path());
     let desc = format!("{java_str} -jar {installer_str} ({mc_version})");
-    run_checked(&mut cmd, &desc)?;
+    run_checked_streamed(&mut cmd, &desc, progress)?;
     Ok(())
 }
 
@@ -536,7 +600,7 @@ fn forge_run_processors(
         let mut cmd = Command::new(&command[0]);
         cmd.args(&command[1..]).current_dir(&root_path);
         let desc = command.join(" ");
-        run_checked(&mut cmd, &desc)?;
+        run_checked_streamed(&mut cmd, &desc, progress)?;
     }
     Ok(())
 }
@@ -743,7 +807,7 @@ pub fn neoforge_install(
         path_str(&installer_path),
         path_str(mc_dir)
     );
-    run_checked(&mut cmd, &desc)?;
+    run_checked_streamed(&mut cmd, &desc, progress)?;
     Ok(())
 }
 
@@ -796,6 +860,49 @@ pub fn get_installed_version(loader_type: &str, mc_version: &str, loader_version
     }
 }
 
+/// Fast-path: проверка, не установлен ли уже загрузчик в инстансе.
+///
+/// Раньше `install_mod_loader` вызывался при КАЖДОМ нажатии «Играть»:
+/// заново запрашивал список версий загрузчика по сети, заново скачивал и
+/// заново запускал инсталлятор — UI вис на 78% (фаза загрузчика 78–85%),
+/// а файлы «скачивались заново». Если профиль `versions/<id>/<id>.json`
+/// уже существует, установка полностью пропускается.
+fn find_installed_loader_version(
+    mc_dir: &Path,
+    loader_type: &str,
+    mc_version: &str,
+    loader_version: &str,
+) -> Option<String> {
+    // Точная версия известна — проверяем её профиль напрямую.
+    if !loader_version.is_empty() {
+        let id = get_installed_version(loader_type, mc_version, loader_version);
+        return is_version_valid(mc_dir, &id).then_some(id);
+    }
+    // Версия не задана (latest) — ищем любой установленный профиль этого
+    // загрузчика: в каталоге инстанса хранится ровно одна его установка.
+    let versions_dir = mc_dir.join("versions");
+    let entries = fs::read_dir(&versions_dir).ok()?;
+    let mut candidates: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let matches = match loader_type {
+            "fabric" => {
+                name.starts_with("fabric-loader-") && name.ends_with(&format!("-{mc_version}"))
+            }
+            "quilt" => {
+                name.starts_with("quilt-loader-") && name.ends_with(&format!("-{mc_version}"))
+            }
+            "forge" => name.starts_with(&format!("{mc_version}-forge-")),
+            _ => name.starts_with("neoforge-"),
+        };
+        if matches && is_version_valid(mc_dir, &name) {
+            candidates.push(name);
+        }
+    }
+    candidates.sort();
+    candidates.pop()
+}
+
 /// Установить мод-загрузчик в инстанс (зеркало `ModLoader.install`).
 ///
 /// Ванильная версия обязана быть уже установлена вызывающим кодом
@@ -813,6 +920,18 @@ pub fn install_mod_loader(
     loader_version: &str,
     progress: &Option<LoaderProgress>,
 ) -> Result<String> {
+    // Fast-path: загрузчик уже установлен — пропускаем сетевые запросы и
+    // повторный запуск инсталлятора (см. `find_installed_loader_version`).
+    if let Some(id) = find_installed_loader_version(
+        minecraft_directory,
+        mod_loader_type,
+        minecraft_version,
+        loader_version,
+    ) {
+        report(progress, &format!("Загрузчик уже установлен: {id}"), 100);
+        return Ok(id);
+    }
+
     // `get_latest_loader_version(minecraft_version)`.
     let loader_version = if loader_version.is_empty() {
         let mut list = match mod_loader_type {
