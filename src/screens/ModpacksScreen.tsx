@@ -8,6 +8,7 @@ import {
   IconTrash,
 } from "../components/Icons";
 import { fmtBytes } from "../lib/api";
+import { useSlideIndicator } from "../lib/useSlideIndicator";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
 import type { ModpackSummary } from "../types/api";
 import { ModsScreen } from "./ModsScreen";
@@ -150,6 +151,10 @@ export function ModpacksScreen(): React.ReactElement | null {
 
   const [filter, setFilter] = useState<PackFilter>("all");
   const [search, setSearch] = useState("");
+
+  // Плашка активного фильтра плавно переезжает между пунктами.
+  const { containerRef: filterBarRef, indicatorStyle: filterPillStyle } =
+    useSlideIndicator(filter);
   // Подтверждение удаления в два клика: иконка корзины → «Удалить?».
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
   // Сборка сейчас удаляется — на карточке показываем «Удаляем…».
@@ -228,7 +233,17 @@ export function ModpacksScreen(): React.ReactElement | null {
         <div className="page-header-left">
           <h1 className="page-title">Сборки</h1>
 
-          <div className="filter-bar" role="tablist" aria-label="Фильтр сборок">
+          <div
+            className="filter-bar"
+            role="tablist"
+            aria-label="Фильтр сборок"
+            ref={filterBarRef}
+          >
+            <span
+              className="tab-slide-pill"
+              aria-hidden="true"
+              style={filterPillStyle}
+            />
             {(
               [
                 ["all", "Все"],
@@ -244,6 +259,7 @@ export function ModpacksScreen(): React.ReactElement | null {
                 type="button"
                 role="tab"
                 aria-selected={filter === key}
+                data-active={filter === key}
                 className={`filter-tab ${filter === key ? "active" : ""}`}
                 onClick={() => setFilter(key)}
               >

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   IconArrowRight,
   IconBox,
@@ -70,33 +70,38 @@ function HeroAirshipArtwork(): React.ReactElement {
       {/* Subtle clouds */}
       <rect x="60" y="168" width="140" height="18" fill="#181920" opacity="0.7" />
       <rect x="330" y="156" width="160" height="22" fill="#1a1a21" opacity="0.65" />
-      {/* Voxel airship balloon */}
-      <rect x="196" y="22" width="188" height="72" rx="4" fill="#3a3d46" />
-      <rect x="212" y="14" width="156" height="14" fill="#474b56" />
-      <rect x="212" y="88" width="156" height="14" fill="#2b2d35" />
-      <rect x="184" y="34" width="16" height="48" fill="#32353e" />
-      <rect x="380" y="34" width="16" height="48" fill="#32353e" />
-      {/* Balloon ribs */}
-      <rect x="242" y="18" width="6" height="78" fill="#22242b" />
-      <rect x="288" y="16" width="6" height="82" fill="#22242b" />
-      <rect x="334" y="18" width="6" height="78" fill="#22242b" />
-      {/* Rigging */}
-      <line x1="226" y1="100" x2="246" y2="138" stroke="#52525b" strokeWidth="2" />
-      <line x1="290" y1="100" x2="290" y2="138" stroke="#52525b" strokeWidth="2" />
-      <line x1="354" y1="100" x2="334" y2="138" stroke="#52525b" strokeWidth="2" />
-      {/* Wooden ship hull */}
-      <rect x="220" y="138" width="144" height="32" fill="#5e412c" />
-      <rect x="202" y="132" width="26" height="14" fill="#735036" />
-      <rect x="358" y="128" width="30" height="24" fill="#4b3321" />
-      <rect x="234" y="166" width="114" height="12" fill="#3c281a" />
-      {/* Warm brass portholes / gears */}
-      <rect x="252" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
-      <rect x="284" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
-      <rect x="316" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
-      <circle cx="372" cy="140" r="7" stroke="#9f7443" strokeWidth="2.5" fill="none" />
+      {/* Voxel airship balloon — группа мягко покачивается в воздухе */}
+      <g className="hero-airship">
+        <rect x="196" y="22" width="188" height="72" rx="4" fill="#3a3d46" />
+        <rect x="212" y="14" width="156" height="14" fill="#474b56" />
+        <rect x="212" y="88" width="156" height="14" fill="#2b2d35" />
+        <rect x="184" y="34" width="16" height="48" fill="#32353e" />
+        <rect x="380" y="34" width="16" height="48" fill="#32353e" />
+        {/* Balloon ribs */}
+        <rect x="242" y="18" width="6" height="78" fill="#22242b" />
+        <rect x="288" y="16" width="6" height="82" fill="#22242b" />
+        <rect x="334" y="18" width="6" height="78" fill="#22242b" />
+        {/* Rigging */}
+        <line x1="226" y1="100" x2="246" y2="138" stroke="#52525b" strokeWidth="2" />
+        <line x1="290" y1="100" x2="290" y2="138" stroke="#52525b" strokeWidth="2" />
+        <line x1="354" y1="100" x2="334" y2="138" stroke="#52525b" strokeWidth="2" />
+        {/* Wooden ship hull */}
+        <rect x="220" y="138" width="144" height="32" fill="#5e412c" />
+        <rect x="202" y="132" width="26" height="14" fill="#735036" />
+        <rect x="358" y="128" width="30" height="24" fill="#4b3321" />
+        <rect x="234" y="166" width="114" height="12" fill="#3c281a" />
+        {/* Warm brass portholes / gears */}
+        <rect x="252" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
+        <rect x="284" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
+        <rect x="316" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
+        <circle cx="372" cy="140" r="7" stroke="#9f7443" strokeWidth="2.5" fill="none" />
+      </g>
     </svg>
   );
 }
+
+// Каскад появления главной игрываем один раз — сразу после splash-экрана.
+let lobbyHasEntered = false;
 
 export function LobbyScreen(): React.ReactElement | null {
   const activeView = useLauncherStore((s) => s.activeView);
@@ -140,6 +145,25 @@ export function LobbyScreen(): React.ReactElement | null {
   useEffect(() => {
     setConfirmDelete(false);
   }, [selectedPackId]);
+
+  // Каскад блоков — только при первом входе на главную (после splash).
+  const enterCascadeRef = useRef(!lobbyHasEntered);
+  useEffect(() => {
+    lobbyHasEntered = true;
+  }, []);
+
+  // Мягкий отклик 3D-сцены при переключении стойки/анимации.
+  const [poseSettle, setPoseSettle] = useState(false);
+  const firstPoseRef = useRef(true);
+  useEffect(() => {
+    if (firstPoseRef.current) {
+      firstPoseRef.current = false;
+      return;
+    }
+    setPoseSettle(true);
+    const timer = window.setTimeout(() => setPoseSettle(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [pose]);
 
   if (activeView !== "lobby") {
     return null;
@@ -261,7 +285,10 @@ export function LobbyScreen(): React.ReactElement | null {
   const pauseLobbyStage = consoleOpen || !!newsModalItem || running;
 
   return (
-    <section id="view-lobby" className="home-grid">
+    <section
+      id="view-lobby"
+      className={`home-grid${enterCascadeRef.current ? " cascade-enter" : ""}`}
+    >
       {/* Row 1: Full-Width Hero Active Modpack Card */}
       <div className="hero-card">
         <div className="hero-card-content">
@@ -526,7 +553,7 @@ export function LobbyScreen(): React.ReactElement | null {
             <h2 className="card-title">Персонаж</h2>
           </div>
 
-          <div className="character-stage-wrap">
+          <div className={`character-stage-wrap${poseSettle ? " pose-settle" : ""}`}>
             <div className="studio-backlight" aria-hidden="true" />
             <SkinStage
               canvasId="skin-3d-canvas"
@@ -564,7 +591,9 @@ export function LobbyScreen(): React.ReactElement | null {
                 className="anim-label-btn"
                 onClick={() => stepPose(1)}
               >
-                <span id="hero-pose-label">{animLabel}</span>
+                <span id="hero-pose-label" key={pose} className="pose-label-anim">
+                  {animLabel}
+                </span>
               </button>
               <button
                 id="hero-pose-next-btn"

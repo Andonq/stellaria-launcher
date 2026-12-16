@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -11,6 +11,7 @@ import {
 import { PixelHeadCanvas } from "../components/PxIcon";
 import { SkinStage } from "../components/SkinStage";
 import { api } from "../lib/api";
+import { useSlideIndicator } from "../lib/useSlideIndicator";
 import { HOME_POSE_LABELS, useLauncherStore } from "../state/useLauncherStore";
 import type { SkinModel } from "../types/api";
 
@@ -131,6 +132,23 @@ export function WardrobeScreen(): React.ReactElement | null {
 
   const skinFileRef = useRef<HTMLInputElement | null>(null);
   const capeFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Плашка Classic/Slim плавно переезжает между вариантами.
+  const { containerRef: modelSegRef, indicatorStyle: modelPillStyle } =
+    useSlideIndicator(skinModel);
+
+  // Мягкий отклик 3D-сцены при переключении стойки/анимации.
+  const [poseSettle, setPoseSettle] = useState(false);
+  const firstPoseRef = useRef(true);
+  useEffect(() => {
+    if (firstPoseRef.current) {
+      firstPoseRef.current = false;
+      return;
+    }
+    setPoseSettle(true);
+    const timer = window.setTimeout(() => setPoseSettle(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [pose]);
 
   if (activeView !== "skin") {
     return null;
@@ -384,10 +402,16 @@ export function WardrobeScreen(): React.ReactElement | null {
               <div className="settings-hint" style={{ marginBottom: 6 }}>
                 Модель рук
               </div>
-              <div className="segmented-2">
+              <div className="segmented-2 seg-slide" ref={modelSegRef}>
+                <span
+                  className="seg-slide-pill"
+                  aria-hidden="true"
+                  style={modelPillStyle}
+                />
                 <button
                   id="skin-model-classic-btn"
                   type="button"
+                  data-active={skinModel === "classic"}
                   className={`seg-btn ${skinModel === "classic" ? "active" : ""}`}
                   onClick={() => handleModelChange("classic")}
                 >
@@ -396,6 +420,7 @@ export function WardrobeScreen(): React.ReactElement | null {
                 <button
                   id="skin-model-slim-btn"
                   type="button"
+                  data-active={skinModel === "slim"}
                   className={`seg-btn ${skinModel === "slim" ? "active" : ""}`}
                   onClick={() => handleModelChange("slim")}
                 >
@@ -496,7 +521,7 @@ export function WardrobeScreen(): React.ReactElement | null {
             <span className="settings-hint">Вращение мышью</span>
           </div>
 
-          <div className="character-stage-wrap">
+          <div className={`character-stage-wrap${poseSettle ? " pose-settle" : ""}`}>
             <div className="studio-backlight" aria-hidden="true" />
             <SkinStage
               canvasId="wardrobe-3d-canvas"
@@ -532,7 +557,9 @@ export function WardrobeScreen(): React.ReactElement | null {
                 className="anim-label-btn"
                 onClick={() => stepPose(1)}
               >
-                <span>{animLabel}</span>
+                <span key={pose} className="pose-label-anim">
+                  {animLabel}
+                </span>
               </button>
               <button
                 id="wardrobe-pose-next"

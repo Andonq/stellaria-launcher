@@ -159,7 +159,7 @@ textarea {
 }
 
 .btn-primary:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn-primary.is-running {
@@ -190,7 +190,7 @@ textarea {
 }
 
 .btn-secondary:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn-ghost {
@@ -213,7 +213,7 @@ textarea {
 }
 
 .btn-ghost:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn-icon {
@@ -236,7 +236,7 @@ textarea {
 }
 
 .btn-icon:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn-sm {
@@ -265,7 +265,7 @@ textarea {
   color: var(--text-primary);
   font-size: 13px;
   outline: none;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 .field-input::placeholder {
@@ -275,6 +275,7 @@ textarea {
 .field-input:focus {
   border-color: rgba(255, 255, 255, 0.24);
   background: #121216;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.045);
 }
 
 .search-box {
@@ -316,7 +317,7 @@ textarea {
   height: 14px;
   border-radius: 50%;
   background: #a1a1aa;
-  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
 }
 
 .ui-switch.on {
@@ -348,6 +349,21 @@ textarea {
 
 .status-dot.muted {
   background: #52525b;
+}
+
+/* Спокойная пульсация зелёных индикаторов статуса (едва заметное кольцо) */
+.status-dot:not(.amber):not(.muted) {
+  animation: dot-breathe 2.8s ease-in-out infinite;
+}
+
+@keyframes dot-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.16);
+  }
 }
 
 /* ==========================================================================
@@ -426,6 +442,21 @@ textarea {
   font-size: 12px;
   font-weight: 500;
   color: #4ade80;
+}
+
+/* Едва заметное спокойное «дыхание» галочки статуса */
+.topbar-status svg {
+  animation: icon-soft-pulse 3.2s ease-in-out infinite;
+}
+
+@keyframes icon-soft-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
 }
 
 .topbar-icon-btn {
@@ -588,11 +619,12 @@ textarea {
   font-weight: 500;
   color: var(--text-secondary);
   text-align: left;
-  transition: color 150ms ease, transform 120ms ease;
+  transition: color 150ms ease, background-color 150ms ease, transform 120ms ease;
 }
 
 .nav-item:hover {
   color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .nav-item:active {
@@ -663,6 +695,7 @@ textarea {
   border-radius: 50%;
   background: var(--status-ok);
   border: 2px solid var(--bg-sidebar);
+  animation: dot-breathe 2.8s ease-in-out infinite;
 }
 
 .profile-meta {
@@ -802,6 +835,11 @@ textarea {
   animation: view-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* При каскаде главной (после splash) не дублируем движение всей сценой */
+.view-stage:has(> .home-grid.cascade-enter) {
+  animation: none;
+}
+
 @keyframes view-in {
   from {
     opacity: 0;
@@ -823,6 +861,23 @@ textarea {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
+}
+
+/* Каскад появления блоков главной после splash-экрана (stagger 50ms) */
+.home-grid.cascade-enter > .hero-card {
+  animation: cascade-rise 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.home-grid.cascade-enter > .home-bottom > .surface-card {
+  animation: cascade-rise 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.home-grid.cascade-enter > .home-bottom > .surface-card:nth-child(1) {
+  animation-delay: 50ms;
+}
+
+.home-grid.cascade-enter > .home-bottom > .surface-card:nth-child(2) {
+  animation-delay: 100ms;
 }
 
 .hero-card {
@@ -995,7 +1050,7 @@ textarea {
   padding: 13px 4px;
   text-align: left;
   border-top: 1px solid var(--border-divider);
-  transition: background-color 150ms ease;
+  transition: background-color 150ms ease, transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .news-row:first-child {
@@ -1004,6 +1059,7 @@ textarea {
 
 .news-row:hover {
   background: rgba(255, 255, 255, 0.02);
+  transform: translateY(-1px);
 }
 
 .news-date {
@@ -1136,7 +1192,7 @@ textarea {
   display: grid;
   place-items: center;
   color: var(--text-secondary);
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
 .anim-step-btn:hover {
@@ -1144,14 +1200,48 @@ textarea {
   color: var(--text-primary);
 }
 
+.anim-step-btn:active {
+  transform: scale(0.86);
+}
+
 .anim-label-btn {
   padding: 0 8px;
   height: 100%;
+  border-radius: 5px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-primary);
   min-width: 68px;
   text-align: center;
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.anim-label-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.anim-label-btn:active {
+  transform: scale(0.94);
+}
+
+/* Смена подписи стойки: короткий плавный сдвиг (span пересоздаётся по key) */
+.pose-label-anim {
+  display: inline-block;
+  animation: pose-label-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Мягкий отклик 3D-сцены при переключении стойки/анимации */
+.pose-settle .home-skin-host {
+  animation: stage-settle 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* «Повернуть»: иконка мягко доворачивается при нажатии */
+#skin-back-btn svg {
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#skin-back-btn:active svg {
+  transform: rotate(180deg);
 }
 
 .lan-banner-strip {
@@ -1208,33 +1298,58 @@ textarea {
 }
 
 /* Borderless Filter Tabs (no boxes inside boxes) */
+/* Активный фильтр — плавно переезжающая плашка (.tab-slide-pill) */
 .filter-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
 .filter-tab {
+  position: relative;
+  z-index: 1;
   height: 30px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text-muted);
-  transition: color 150ms ease, background-color 150ms ease;
+  transition: color 150ms ease, background-color 150ms ease, transform 120ms ease;
 }
 
 .filter-tab:hover {
   color: var(--text-primary);
 }
 
+.filter-tab:active {
+  transform: scale(0.96);
+}
+
 .filter-tab.active {
   color: var(--text-primary);
+}
+
+.tab-slide-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  height: 30px;
+  border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 150ms ease;
 }
 
 /* Sub-tabs with clean bottom indicator */
 .subtabs-line {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 18px;
@@ -1262,14 +1377,20 @@ textarea {
   color: var(--text-primary);
 }
 
-.subtab-btn.active::after {
-  content: "";
+/* Белая линия под активной вкладкой плавно скользит между табами */
+.subtab-slide-line {
   position: absolute;
-  left: 0;
-  right: 0;
   bottom: -1px;
+  left: 0;
+  z-index: 0;
   height: 2px;
   background: #ffffff;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 150ms ease;
 }
 
 /* ==========================================================================
@@ -1293,12 +1414,20 @@ textarea {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .pack-card:hover {
   background: var(--bg-card-hover);
   border-color: var(--border-hover);
+  transform: translateY(-2px);
+}
+
+.pack-card:active {
+  transform: translateY(0) scale(0.99);
 }
 
 .pack-card.selected {
@@ -1517,6 +1646,36 @@ textarea {
   color: var(--text-primary);
 }
 
+/* Вариант со скользящей плашкой (Мой скин → Classic/Slim) */
+.segmented-2.seg-slide {
+  position: relative;
+}
+
+.segmented-2.seg-slide .seg-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.segmented-2.seg-slide .seg-btn.active {
+  background: transparent;
+}
+
+.seg-slide-pill {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  z-index: 0;
+  height: 28px;
+  border-radius: 6px;
+  background: #202026;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 150ms ease;
+}
+
 .setting-line {
   display: flex;
   align-items: center;
@@ -1640,16 +1799,17 @@ textarea {
   border-radius: var(--radius-md);
   background: #141418;
   border: 1px solid var(--border-subtle);
-  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .skin-preset-card:hover {
   background: #1a1a20;
   border-color: var(--border-hover);
+  transform: translateY(-2px);
 }
 
 .skin-preset-card:active {
-  transform: scale(0.98);
+  transform: translateY(0) scale(0.97);
 }
 
 .skin-preset-card.active {
@@ -1933,7 +2093,7 @@ input[type="range"].clean-range {
 }
 
 .splash-overlay.is-leaving {
-  animation: splash-out 420ms ease forwards;
+  animation: splash-out 250ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .splash-inner {
@@ -1948,6 +2108,7 @@ input[type="range"].clean-range {
   color: #ffffff;
   font-size: 26px;
   display: flex;
+  animation: splash-star-breathe 3.4s ease-in-out infinite;
 }
 
 .splash-wordmark {
@@ -2078,7 +2239,76 @@ input[type="range"].clean-range {
 @keyframes splash-out {
   to {
     opacity: 0;
+    transform: scale(1.03);
     pointer-events: none;
+  }
+}
+
+/* Очень мягкое медленное дыхание логотипа на экране загрузки */
+@keyframes splash-star-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(1.07);
+  }
+}
+
+/* ==========================================================================
+   AMBIENT MOTION (едва заметная фоновая жизнь интерфейса)
+   ========================================================================== */
+
+/* Дирижабль в баннере главной: медленное покачивание в воздухе */
+.hero-airship {
+  animation: airship-drift 5.6s ease-in-out infinite;
+}
+
+@keyframes airship-drift {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+/* Каскад появления главной после splash (stagger 50ms, 8px снизу) */
+@keyframes cascade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Подпись стойки персонажа при переключении анимации */
+@keyframes pose-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Мягкий отклик 3D-сцены на смену стойки */
+@keyframes stage-settle {
+  from {
+    opacity: 0.72;
+    transform: scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
@@ -2114,6 +2344,7 @@ input[type="range"].clean-range {
   *::before,
   *::after {
     animation-duration: 0.001s !important;
+    animation-iteration-count: 1 !important;
     transition: none !important;
   }
 }

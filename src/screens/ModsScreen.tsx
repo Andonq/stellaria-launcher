@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { IconFolder, IconPlus, IconSearch } from "../components/Icons";
 import { fmtBytes } from "../lib/api";
+import { useSlideIndicator } from "../lib/useSlideIndicator";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
 
 type ModsTab = "catalog" | "installed" | "updates";
@@ -122,6 +123,10 @@ export function ModsScreen(): React.ReactElement {
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [subTab, setSubTab] = useState<ModsTab>("catalog");
+
+  // Белая линия активной вкладки плавно скользит между табами.
+  const { containerRef: subtabsRef, indicatorStyle: subtabLineStyle } =
+    useSlideIndicator(subTab);
   const [search, setSearch] = useState("");
   const [modsState, setModsState] = useState<ModItem[]>(DEFAULT_MODS);
   const jarInputRef = useRef<HTMLInputElement | null>(null);
@@ -279,12 +284,23 @@ export function ModsScreen(): React.ReactElement {
         </div>
       </header>
 
-      <div className="subtabs-line" role="tablist" aria-label="Фильтр модов">
+      <div
+        className="subtabs-line"
+        role="tablist"
+        aria-label="Фильтр модов"
+        ref={subtabsRef}
+      >
+        <span
+          className="subtab-slide-line"
+          aria-hidden="true"
+          style={subtabLineStyle}
+        />
         <button
           id="mods-tab-catalog"
           type="button"
           role="tab"
           aria-selected={subTab === "catalog"}
+          data-active={subTab === "catalog"}
           className={`subtab-btn ${subTab === "catalog" ? "active" : ""}`}
           onClick={() => setSubTab("catalog")}
         >
@@ -297,6 +313,7 @@ export function ModsScreen(): React.ReactElement {
           type="button"
           role="tab"
           aria-selected={subTab === "installed"}
+          data-active={subTab === "installed"}
           className={`subtab-btn ${subTab === "installed" ? "active" : ""}`}
           onClick={() => setSubTab("installed")}
         >
@@ -309,6 +326,7 @@ export function ModsScreen(): React.ReactElement {
           type="button"
           role="tab"
           aria-selected={subTab === "updates"}
+          data-active={subTab === "updates"}
           className={`subtab-btn ${subTab === "updates" ? "active" : ""}`}
           onClick={() => setSubTab("updates")}
         >

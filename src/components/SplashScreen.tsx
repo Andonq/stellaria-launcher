@@ -27,7 +27,7 @@ export function SplashScreen({ onDone }: { onDone: () => void }): React.ReactEle
     if (doneRef.current) return;
     doneRef.current = true;
     setLeaving(true);
-    window.setTimeout(onDone, 430);
+    window.setTimeout(onDone, 270);
   }, [onDone]);
 
   const runCheck = useCallback(async () => {
