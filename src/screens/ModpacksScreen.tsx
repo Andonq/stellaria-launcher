@@ -142,6 +142,7 @@ export function ModpacksScreen(): React.ReactElement | null {
   const selectPack = useLauncherStore((s) => s.selectPack);
   const playPack = useLauncherStore((s) => s.playPack);
   const syncPack = useLauncherStore((s) => s.syncPack);
+  const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
   const uninstallPack = useLauncherStore((s) => s.uninstallPack);
   const openDataDir = useLauncherStore((s) => s.openDataDir);
@@ -197,7 +198,12 @@ export function ModpacksScreen(): React.ReactElement | null {
     return true;
   });
 
-  const handlePlayOrInstall = (pack: DisplayPack) => {
+  // Действие основной кнопки карточки:
+  // • сборка установлена — «Играть»;
+  // • доступно обновление — «Обновить»;
+  // • сборка не установлена — «Выбрать»: только выбираем её и
+  //   возвращаемся на главный экран, где установка выполняется уже там.
+  const handleCardAction = (pack: DisplayPack) => {
     if (!backendReachable) {
       selectPack(pack.id);
       showToast(`Выбрана сборка «${pack.name}»`);
@@ -205,8 +211,14 @@ export function ModpacksScreen(): React.ReactElement | null {
     }
     if (pack.installed && !pack.needs_update) {
       void playPack(pack.id);
-    } else {
+    } else if (pack.needs_update) {
       void syncPack(pack.id);
+    } else {
+      selectPack(pack.id);
+      showToast(
+        `Выбрана сборка «${pack.name}» — установите её на главном экране`
+      );
+      closeAllViews();
     }
   };
 
@@ -387,7 +399,7 @@ export function ModpacksScreen(): React.ReactElement | null {
                             : "btn-secondary btn-sm"
                         }
                         title={p.total_size ? fmtBytes(p.total_size) : undefined}
-                        onClick={() => handlePlayOrInstall(p)}
+                        onClick={() => handleCardAction(p)}
                       >
                         {p.installed && !p.needs_update ? (
                           <>
@@ -397,7 +409,7 @@ export function ModpacksScreen(): React.ReactElement | null {
                         ) : p.needs_update ? (
                           <span>Обновить</span>
                         ) : (
-                          <span>Установить</span>
+                          <span>Выбрать</span>
                         )}
                       </button>
                     </div>

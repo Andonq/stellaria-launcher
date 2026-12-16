@@ -731,6 +731,11 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       let selId = get().selectedPackId;
       if (selId && !packs.some((p) => p.id === selId)) {
         selId = "";
+        // Выбор устарел — чистим и хранилище, чтобы лаунчер не
+        // возвращал несуществующую сборку при следующем запуске.
+        try {
+          localStorage.removeItem("stellaria_selected_pack");
+        } catch {}
       }
       const prov = get().snapshot?.auth?.provider;
       set({
@@ -842,11 +847,19 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   uninstallPack: async (slug, name) => {
     get().showToast(`Удаление сборки «${name}»…`);
+    // Удаляемая сборка не должна оставаться выбранной: главный экран
+    // должен снова показать выбор сборки, а не удалённую карточку.
+    const deletedPack = get().modpacks.find((p) => p.slug === slug);
+    const wasSelected = !!deletedPack && deletedPack.id === get().selectedPackId;
     try {
       await api(`/api/modpacks/${encodeURIComponent(slug)}/uninstall`, {
         method: "POST",
       });
-      get().showToast(`Готово: сборка «${name}» удалена`);
+      get().showToast(
+        wasSelected
+          ? `Готово: сборка «${name}» удалена — выберите сборку заново`
+          : `Готово: сборка «${name}» удалена`
+      );
     } catch (err) {
       get().showToast(
         `Ошибка удаления: ${err instanceof Error ? err.message : String(err)}`
@@ -854,6 +867,12 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       return;
     }
     await get().loadModpacks();
+    if (wasSelected) {
+      try {
+        localStorage.removeItem("stellaria_selected_pack");
+      } catch {}
+      set({ selectedPackId: "" });
+    }
   },
 
   clearConsoleLogs: () => {
