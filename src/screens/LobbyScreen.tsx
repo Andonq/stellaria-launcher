@@ -100,7 +100,7 @@ function HeroAirshipArtwork(): React.ReactElement {
   );
 }
 
-// Каскад появления главной игрываем один раз — сразу после splash-экрана.
+// Каскад появления главной играет один раз — сразу после splash-экрана.
 let lobbyHasEntered = false;
 
 export function LobbyScreen(): React.ReactElement | null {
