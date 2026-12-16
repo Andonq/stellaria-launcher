@@ -811,9 +811,11 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         { method: "POST" }
       );
       if (wasInstalled) {
-        get().showToast(`Синхронизировано! Обновлено файлов: ${res.downloaded_count}`);
+        get().showToast(
+          `Сборка обновлена и готова к запуску (файлов: ${res.downloaded_count})`,
+        );
       } else {
-        get().showToast("Сборка установлена");
+        get().showToast("Сборка установлена — можно запускать!");
         playInstallSound();
       }
       await get().loadModpacks();

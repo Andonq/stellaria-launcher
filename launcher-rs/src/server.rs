@@ -1942,25 +1942,42 @@ async fn sync_only(
     }
     rt.set_busy(true);
     rt.reset_progress();
+    let cfg = rt.cfg_snapshot();
     let rt_progress = rt.clone();
-    let result = modpack::sync_modpack(
+    // Полная подготовка сборки: файлы modpack'а + Java + authlib + LAN-мод
+    // + Minecraft с загрузчиком, библиотеками и ассетами. После «Установить»
+    // игра готова к мгновенному старту — «Играть» ничего не догружает.
+    let result = modpack::prepare_modpack(
         &rt.api(),
-        &pack_id,
+        modpack::PrepareOpts {
+            pack_id,
+            java_override: cfg.java_override.clone(),
+            offline_mode: cfg.auth.provider == "offline",
+        },
         Some(Arc::new(move |msg, pct| rt_progress.push_progress(msg, pct))),
     )
     .await;
     rt.set_busy(false);
-    // Операция завершена — гасим полосу. Иначе финальное сообщение
-    // «синхронизированы · 55%» навсегда оставляет UI в состоянии
-    // «Устанавливается…» (кнопка заблокирована, запуск недоступен).
-    rt.reset_progress();
     match result {
-        Ok(info) => Ok(Json(json!({
-            "ok": true,
-            "downloaded_count": info.downloaded_count,
-            "total_files": info.total_files,
-        }))),
-        Err(e) => Err(HttpError::from(e)),
+        Ok(info) => {
+            // Финальные 100%: UI не зависает в «Устанавливается…» — это
+            // состояние требует percent < 100 (см. LobbyScreen/AppShell).
+            let pack_name = info
+                .pack
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            rt.push_progress(&format!("Сборка «{pack_name}» готова к запуску"), 100);
+            Ok(Json(json!({
+                "ok": true,
+                "downloaded_count": info.downloaded_count,
+                "total_files": info.total_files,
+            })))
+        }
+        Err(e) => {
+            rt.push_error(&format!("Ошибка установки: {e}"));
+            Err(HttpError::from(e))
+        }
     }
 }
 

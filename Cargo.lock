@@ -3582,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "stellaria-launcher"
-version = "1.2.7"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -3618,7 +3618,7 @@ dependencies = [
 
 [[package]]
 name = "stellaria-loader"
-version = "1.2.7"
+version = "1.2.8"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",

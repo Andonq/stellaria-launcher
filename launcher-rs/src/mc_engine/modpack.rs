@@ -7,7 +7,9 @@
 //! - `ensure_lan_mod` (Modrinth API → `cache/lan_mods` + `mods/`);
 //! - `install_minecraft_and_loader` (`_install_sync`: vanilla или загрузчик);
 //! - `build_launch_command` (JVM-аргументы + authlib-injector + quick join);
-//! - `launch_modpack` (полный цикл: sync → java → запуск → watch stdout).
+//! - `prepare_modpack` (файлы → Java → authlib → LAN-мод → Minecraft с
+//!   загрузчиком и ассетами — полная подготовка к запуску);
+//! - `launch_modpack` (полный цикл: подготовка → запуск → watch stdout).
 //!
 //! Отличия от Python (задокументированы):
 //! - колбэки прогресса — `Option<Arc<dyn Fn(&str, u64) + Send + Sync>>`;
@@ -730,7 +732,8 @@ pub fn ensure_lan_mod_sync(
     report(
         progress,
         &format!("Подбор встроенного LAN-мода ({lan_mod}) для {mc_version}..."),
-        58,
+        // Фаза LAN-мода в глобальной шкале 64% (после authlib 62–64%).
+        64,
     );
 
     let url = format!(
@@ -876,10 +879,10 @@ fn install_sync(
 
     let progress_cb: Option<LoaderProgress> = {
         let p = progress.clone();
-        Some(Arc::new(move |msg: &str, _pct: u64| {
+        Some(Arc::new(move |msg: &str, pct: u64| {
             if let Some(cb) = &p {
-                // Загрузчик шлёт собственные проценты — фиксируем фазу 78%.
-                cb(msg, 78);
+                // Фаза загрузчика в глобальной шкале 78–85%.
+                cb(msg, 78 + pct.min(100) * 7 / 100);
             }
         }))
     };
@@ -1194,22 +1197,50 @@ pub fn terminate_game(pid: u32) -> bool {
     }
 }
 
-/// Полный цикл запуска modpack'а (зеркало `launch_modpack`).
-///
+/// Параметры [`prepare_modpack`] — подготовительной фазы перед запуском.
+pub struct PrepareOpts {
+    pub pack_id: String,
+    /// Путь к Java из настроек (пустая строка — авто-скачивание).
+    pub java_override: String,
+    /// Офлайн-режим: authlib-injector не нужен.
+    pub offline_mode: bool,
+}
+
+/// Результат полной [`prepare_modpack`]: всё необходимое для старта
+/// игрового процесса.
+pub struct PrepareResult {
+    /// Блок `modpack` из манифеста.
+    pub pack: Value,
+    /// Каталог инстанса.
+    pub instance_dir: PathBuf,
+    /// Сколько файлов скачано.
+    pub downloaded_count: usize,
+    /// Всего файлов в манифесте.
+    pub total_files: usize,
+    /// Версия Minecraft из манифеста.
+    pub mc_version: String,
+    /// Id установленной версии (vanilla или с загрузчиком).
+    pub version_id: String,
+    /// Путь к Java.
+    pub java_path: PathBuf,
+    /// Путь к authlib-injector (`None` в офлайн-режиме).
+    pub authlib_jar: Option<PathBuf>,
+}
+
+/// Полная подготовка modpack'а к запуску без старта процесса:
 /// `sync_modpack` → `ensure_java` → `ensure_authlib_injector` →
-/// `ensure_lan_mod` → `install_minecraft_and_loader` → запуск процесса
-/// с `CREATE_NO_WINDOW`; stdout играется построчно в `spawn_blocking`
-/// (зеркало `_watch_output`): каждая строка уходит в `log_cb`, при
-/// обнаружении LAN-порта — в `lan_port_cb`, по завершении процесса —
-/// `on_exit_cb`.
-pub async fn launch_modpack(
+/// `ensure_lan_mod` → `install_minecraft_and_loader`.
+///
+/// Глобальная шкала прогресса: файлы сборки 0–55%, Java 56–62%,
+/// authlib 62–64%, LAN-мод 64–65%, Minecraft/загрузчик/ассеты 65–92%.
+/// Используется и эндпоинтом `/sync` (кнопка «Установить» — сразу
+/// грузит всё, чтобы «Играть» стартовал без дозагрузок), и
+/// [`launch_modpack`].
+pub async fn prepare_modpack(
     api: &StellariaApiClient,
-    opts: LaunchOpts,
+    opts: PrepareOpts,
     progress: Option<ProgressCb>,
-    log_cb: Option<LogCb>,
-    lan_port_cb: Option<LanPortCb>,
-    on_exit_cb: Option<OnExitCb>,
-) -> Result<LaunchResult> {
+) -> Result<PrepareResult> {
     let sync = sync_modpack(api, &opts.pack_id, progress.clone()).await?;
     let pack = sync.pack.clone();
     let instance_dir = sync.instance_dir;
@@ -1251,15 +1282,14 @@ pub async fn launch_modpack(
     .await
     .map_err(|e| Error::msg(format!("spawn_blocking: {e}")))??;
 
-    let offline_mode = opts.yggdrasil_url.trim().eq_ignore_ascii_case("offline");
-    let authlib_jar = if offline_mode {
+    let authlib_jar = if opts.offline_mode {
         None
     } else {
-        // Фаза authlib в глобальной шкале 63–64%.
+        // Фаза authlib в глобальной шкале 62–64%.
         let p_auth = progress.clone();
         let auth_progress: ProgressCb = Arc::new(move |msg: &str, pct: u64| {
             if let Some(p) = &p_auth {
-                p(msg, 62 + pct.min(100) / 5);
+                p(msg, 62 + pct.min(100) * 2 / 100);
             }
         });
         Some(ensure_authlib_injector(Some(auth_progress)).await?)
@@ -1286,6 +1316,52 @@ pub async fn launch_modpack(
         progress.clone(),
     )
     .await?;
+
+    Ok(PrepareResult {
+        pack,
+        instance_dir,
+        downloaded_count: sync.downloaded_count,
+        total_files: sync.total_files,
+        mc_version,
+        version_id,
+        java_path,
+        authlib_jar,
+    })
+}
+
+/// Полный цикл запуска modpack'а (зеркало `launch_modpack`).
+///
+/// [`prepare_modpack`] (файлы → Java → authlib → LAN-мод → Minecraft с
+/// загрузчиком и ассетами) → запуск процесса с `CREATE_NO_WINDOW`;
+/// stdout играется построчно в `spawn_blocking` (зеркало `_watch_output`):
+/// каждая строка уходит в `log_cb`, при обнаружении LAN-порта — в
+/// `lan_port_cb`, по завершении процесса — `on_exit_cb`.
+pub async fn launch_modpack(
+    api: &StellariaApiClient,
+    opts: LaunchOpts,
+    progress: Option<ProgressCb>,
+    log_cb: Option<LogCb>,
+    lan_port_cb: Option<LanPortCb>,
+    on_exit_cb: Option<OnExitCb>,
+) -> Result<LaunchResult> {
+    let offline_mode = opts.yggdrasil_url.trim().eq_ignore_ascii_case("offline");
+    let prepared = prepare_modpack(
+        api,
+        PrepareOpts {
+            pack_id: opts.pack_id.clone(),
+            java_override: opts.java_override.clone(),
+            offline_mode,
+        },
+        progress.clone(),
+    )
+    .await?;
+
+    let pack = prepared.pack;
+    let instance_dir = prepared.instance_dir;
+    let mc_version = prepared.mc_version;
+    let java_path = prepared.java_path;
+    let authlib_jar = prepared.authlib_jar;
+    let version_id = prepared.version_id;
 
     let pack_name = pack.get("name").and_then(|v| v.as_str()).unwrap_or("");
     report(
