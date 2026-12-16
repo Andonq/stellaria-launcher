@@ -67,21 +67,26 @@ fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Запустить дочерний процесс с живым стримингом stdout/stderr в
-/// прогресс-колбэк (по строке) — вместо молчаливого `cmd.output()`.
+/// Запустить дочерний процесс с «живым» прогрессом этапа (вместо молчаливого
+/// `cmd.output()` и вместо стриминга сырого вывода инсталлятора в UI).
 ///
-/// Нужно для инсталлеров мод-загрузчиков: NeoForge/Forge-инсталляторы
-/// печатают этапы установки в консоль, а `cmd.output()` копит весь вывод до
-/// завершения — UI на всё это время показывает статичное «Running installer»
-/// и выглядит зависшим. Вывод стримится построчно, коды возврата и
-/// diagnostics (stderr при ненулевом коде) сохраняются как в `run_checked`.
+/// Сырые строки NeoForge/Forge-инсталлятора больше НЕ показываются в интерфейсе
+/// (там имена файлов и служебный лог — пользователь видит только этап и
+/// проценты). Вывод по-прежнему копится (до 50 строк) и используется
+/// исключительно для диагностики при ненулевом коде возврата.
+///
+/// Пока процесс работает, тикер плавно двигает процент этапа по
+/// асимптотической кривой (`stage_msg`, 0→90%), чтобы полоса прогресса шла
+/// ровно, а не зависала на статичном значении.
 fn run_checked_streamed(
     cmd: &mut Command,
     command_desc: &str,
+    stage_msg: &str,
     progress: &Option<LoaderProgress>,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     hide_window(cmd);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -90,7 +95,7 @@ fn run_checked_streamed(
     let child_out = child.stdout.take();
     let child_err = child.stderr.take();
 
-    // Колбэк прогресса переносим в 'static-обёртку для стриминг-потоков.
+    // Колбэк прогресса переносим в 'static-обёртки для фоновых потоков.
     let progress_cb: Option<LoaderProgress> = progress.as_ref().map(Arc::clone);
 
     let out_handle = std::thread::spawn(move || {
@@ -99,13 +104,7 @@ fn run_checked_streamed(
             for line in BufReader::new(out).lines() {
                 let Ok(line) = line else { break };
                 let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Some(cb) = progress_cb.as_ref() {
-                    cb(trimmed, 0);
-                }
-                if lines.len() < 50 {
+                if !trimmed.is_empty() && lines.len() < 50 {
                     lines.push(trimmed.to_string());
                 }
             }
@@ -126,7 +125,26 @@ fn run_checked_streamed(
         lines
     });
 
+    // Тикер: плавный рост процента этапа (асимптота к 90%), пока процесс жив.
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticker_stop = Arc::clone(&stop);
+    let ticker_cb = progress_cb.clone();
+    let stage = stage_msg.to_string();
+    let ticker = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while !ticker_stop.load(Ordering::Relaxed) {
+            let secs = start.elapsed().as_secs_f64();
+            let pct = (90.0 * (1.0 - (-secs / 25.0).exp())).round() as u64;
+            if let Some(cb) = &ticker_cb {
+                cb(&stage, pct);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    });
+
     let status = child.wait()?;
+    stop.store(true, Ordering::Relaxed);
+    let _ = ticker.join();
     let out_lines = out_handle.join().unwrap_or_default();
     let err_join = err_lines.join();
 
@@ -337,7 +355,7 @@ fn fq_install(
 
     // Скачивание инсталлятора (Python: `download_file(..., overwrite=True)`;
     // наш `download_file` всегда перезаписывает целевой путь).
-    report(progress, "Running installer", 0);
+    report(progress, "Скачиваю загрузчик...", 0);
     download_file(&installer_url, &installer_path, None)?;
 
     // Запуск инсталлятора:
@@ -372,7 +390,7 @@ fn fq_install(
     let mut cmd = Command::new(&java_str);
     cmd.args(&args).current_dir(temp.path());
     let desc = format!("{java_str} -jar {installer_str} ({mc_version})");
-    run_checked_streamed(&mut cmd, &desc, progress)?;
+    run_checked_streamed(&mut cmd, &desc, "Устанавливаю загрузчик...", progress)?;
     Ok(())
 }
 
@@ -538,7 +556,7 @@ fn forge_run_processors(
         out
     };
 
-    report(progress, "Running Forge processors", 0);
+    report(progress, "Настраиваю загрузчик...", 0);
     for (count, processor) in processors.iter().enumerate() {
         // Пропуск server-only процессоров (зеркало `"client" not in sides`).
         let sides_ok = processor
@@ -551,7 +569,8 @@ fn forge_run_processors(
         }
 
         let jar_name = processor.get("jar").and_then(|v| v.as_str()).unwrap_or("");
-        report(progress, &format!("Running processor {jar_name}"), count as u64);
+        let _ = count;
+        report(progress, "Настраиваю загрузчик...", 0);
 
         // Classpath: classpath-библиотеки + сам jar.
         let mut classpath_parts: Vec<String> = Vec::new();
@@ -600,7 +619,7 @@ fn forge_run_processors(
         let mut cmd = Command::new(&command[0]);
         cmd.args(&command[1..]).current_dir(&root_path);
         let desc = command.join(" ");
-        run_checked_streamed(&mut cmd, &desc, progress)?;
+        run_checked_streamed(&mut cmd, &desc, "Настраиваю загрузчик...", progress)?;
     }
     Ok(())
 }
@@ -614,13 +633,13 @@ pub fn forge_install(
     progress: &Option<LoaderProgress>,
 ) -> Result<()> {
     let url = forge_get_installer_url(mc_version, loader_version);
-    report(progress, "Downloading Forge installer", 0);
+    report(progress, "Скачиваю загрузчик...", 0);
     let temp = tempfile::tempdir().map_err(Error::Io)?;
     let installer_path = temp.path().join("forge-installer.jar");
     download_file(&url, &installer_path, None)?;
 
     // Установка библиотек из `_install_profile.json`.
-    report(progress, "Downloading and installing Forge libraries", 0);
+    report(progress, "Устанавливаю библиотеки загрузчика...", 0);
     let mut archive = zip::ZipArchive::new(fs::File::open(&installer_path)?)?;
     let mut profile_raw = Vec::new();
     if let Ok(mut entry) = archive.by_name("install_profile.json") {
@@ -774,7 +793,7 @@ pub fn neoforge_install(
     progress: &Option<LoaderProgress>,
 ) -> Result<()> {
     let url = neoforge_get_installer_url(mc_version, loader_version);
-    report(progress, "Downloading NeoForge installer", 0);
+    report(progress, "Скачиваю загрузчик...", 0);
     let temp = tempfile::tempdir().map_err(Error::Io)?;
     let installer_path = temp.path().join("neoforge-installer.jar");
     download_file(&url, &installer_path, None)?;
@@ -792,7 +811,7 @@ pub fn neoforge_install(
         .map_err(Error::Io)?;
     }
 
-    report(progress, "Running installer", 0);
+    report(progress, "Устанавливаю загрузчик...", 0);
     let mut cmd = Command::new(java);
     cmd.args([
         "-jar",
@@ -807,7 +826,7 @@ pub fn neoforge_install(
         path_str(&installer_path),
         path_str(mc_dir)
     );
-    run_checked_streamed(&mut cmd, &desc, progress)?;
+    run_checked_streamed(&mut cmd, &desc, "Устанавливаю загрузчик...", progress)?;
     Ok(())
 }
 
