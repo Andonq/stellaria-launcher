@@ -179,6 +179,14 @@ function readSelectedPackId(): string {
   }
 }
 
+function readPackDeselected(): boolean {
+  try {
+    return localStorage.getItem("stellaria_pack_deselected") === "1";
+  } catch {
+    return false;
+  }
+}
+
 function readSkinSeen(): boolean {
   try {
     return localStorage.getItem("stellaria_skin_seen") === "1";
@@ -761,12 +769,19 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         // возвращал несуществующую сборку при следующем запуске.
         try {
           localStorage.removeItem("stellaria_selected_pack");
+          localStorage.removeItem("stellaria_pack_deselected");
         } catch {}
       }
-      if (!selId && packs.length === 1) {
+      if (
+        !selId &&
+        packs.length === 1 &&
+        !readPackDeselected()
+      ) {
         // Выбор пуст и сборка ровно одна — выбираем её автоматически,
         // иначе главная показывает «Выбрать сборку», хотя сборка есть
         // (и на экране «Моды» она видна).
+        // Но если пользователь сам снял выбор — авто-выбор запрещён,
+        // иначе сборка «возвращалась» после переключения вкладки.
         selId = packs[0].id;
         try {
           localStorage.setItem("stellaria_selected_pack", selId);
@@ -793,9 +808,13 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     try {
       if (packId) {
         localStorage.setItem("stellaria_selected_pack", packId);
+        // Явный выбор снимает флаг «пользователь снял выбор сам».
+        localStorage.removeItem("stellaria_pack_deselected");
       } else {
         // Пустой id — снять выбор сборки (повторный клик по выбранной карточке).
+        // Флаг запоминается, чтобы loadModpacks не вернул сборку обратно.
         localStorage.removeItem("stellaria_selected_pack");
+        localStorage.setItem("stellaria_pack_deselected", "1");
       }
     } catch {}
     set({ selectedPackId: packId });
@@ -915,6 +934,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     if (wasSelected) {
       try {
         localStorage.removeItem("stellaria_selected_pack");
+        localStorage.setItem("stellaria_pack_deselected", "1");
       } catch {}
       set({ selectedPackId: "" });
     }
