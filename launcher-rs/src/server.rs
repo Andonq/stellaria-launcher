@@ -2272,6 +2272,19 @@ async fn open_data_dir() -> ApiResult {
     Ok(Json(json!({ "ok": true, "path": display })))
 }
 
+/// Открыть каталог `instances/` — туда пользователь складывает свои сборки.
+/// Валидирует и создаёт каталог так же, как `open_data_dir`.
+async fn open_instances_dir() -> ApiResult {
+    let d = config::get_instances_dir();
+    let _ = fs::create_dir_all(&d);
+    let display = d.display().to_string();
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(&display).status();
+    }
+    Ok(Json(json!({ "ok": true, "path": display })))
+}
+
 /// Удалить установленную сборку: каталог `instances/<slug>`, запись о
 /// наигранном времени и запись в «Приложения и возможности» Windows.
 /// Отказывает, пока лаунчер занят установкой или сборка запущена.
@@ -2503,6 +2516,7 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/settings", get(get_settings).put(update_settings))
         .route("/settings/test-server", post(test_server))
         .route("/settings/open-data-dir", post(open_data_dir))
+        .route("/settings/open-instances-dir", post(open_instances_dir))
         .route("/system-info", get(get_system_info))
         .route("/news", get(get_launcher_news))
         // Автообновление (force update).

@@ -164,6 +164,7 @@ interface LauncherStoreState {
   }) => Promise<void>;
   testServer: (serverUrl: string) => Promise<void>;
   openDataDir: () => Promise<void>;
+  openInstancesDir: () => Promise<void>;
 
   markSkinSeen: () => void;
   handleSseEvent: (ev: LauncherSseEvent) => void;
@@ -1068,6 +1069,10 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   openDataDir: async () => {
     await api("/api/settings/open-data-dir", { method: "POST" });
+  },
+
+  openInstancesDir: async () => {
+    await api("/api/settings/open-instances-dir", { method: "POST" });
   },
 
   handleSseEvent: (msg) => {

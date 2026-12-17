@@ -8,13 +8,12 @@ import {
   IconTrash,
 } from "../components/Icons";
 import { fmtBytes } from "../lib/api";
-import { spotlightMouseMove } from "../lib/motion";
 import { useSlideIndicator } from "../lib/useSlideIndicator";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
 import type { ModpackSummary } from "../types/api";
 import { ModsScreen } from "./ModsScreen";
 
-type PackFilter = "all" | "installed" | "neoforge" | "fabric" | "tech" | "rpg";
+type PackFilter = "all" | "installed" | "neoforge" | "fabric";
 
 interface DisplayPack extends ModpackSummary {
   category: "tech" | "rpg" | "other";
@@ -147,7 +146,7 @@ export function ModpacksScreen(): React.ReactElement | null {
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
   const uninstallPack = useLauncherStore((s) => s.uninstallPack);
-  const openDataDir = useLauncherStore((s) => s.openDataDir);
+  const openInstancesDir = useLauncherStore((s) => s.openInstancesDir);
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [filter, setFilter] = useState<PackFilter>("all");
@@ -196,8 +195,6 @@ export function ModpacksScreen(): React.ReactElement | null {
     if (filter === "installed" && !p.installed) return false;
     if (filter === "neoforge" && !p.loader.toLowerCase().includes("neoforge")) return false;
     if (filter === "fabric" && !p.loader.toLowerCase().includes("fabric")) return false;
-    if (filter === "tech" && p.category !== "tech") return false;
-    if (filter === "rpg" && p.category !== "rpg") return false;
     if (q && !p.name.toLowerCase().includes(q) && !p.mc_version.toLowerCase().includes(q)) {
       return false;
     }
@@ -251,8 +248,6 @@ export function ModpacksScreen(): React.ReactElement | null {
                 ["installed", "Установленные"],
                 ["neoforge", "NeoForge"],
                 ["fabric", "Fabric"],
-                ["tech", "Техно"],
-                ["rpg", "RPG"],
               ] as Array<[PackFilter, string]>
             ).map(([key, label]) => (
               <button
@@ -301,7 +296,9 @@ export function ModpacksScreen(): React.ReactElement | null {
             className="btn-secondary btn-sm"
             onClick={() => {
               if (backendReachable) {
-                void openDataDir();
+                // Открываем каталог instances/, куда складываются свои
+                // сборки, а не корень дата-директории лаунчера.
+                void openInstancesDir();
               } else {
                 showToast("Собственные сборки добавляются в папку instances/");
               }
@@ -327,8 +324,7 @@ export function ModpacksScreen(): React.ReactElement | null {
             return (
               <article
                 key={p.id}
-                className={`pack-card spotlight stagger-rise ${isSelected ? "selected" : ""}`}
-                onMouseMove={spotlightMouseMove}
+                className={`pack-card stagger-rise ${isSelected ? "selected" : ""}`}
                 style={
                   idx < 12
                     ? ({ "--stagger-i": idx } as React.CSSProperties)
