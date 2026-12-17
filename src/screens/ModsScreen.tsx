@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { IconFolder, IconPlus, IconSearch, IconX } from "../components/Icons";
 import { FileDropOverlay } from "../components/FileDropOverlay";
 import { fmtBytes } from "../lib/api";
@@ -23,100 +23,6 @@ interface ModItem {
   newVersion?: string;
 }
 
-const DEFAULT_MODS: ModItem[] = [
-  {
-    id: "sodium",
-    code: "SO",
-    name: "Sodium",
-    summary: "Оптимизация рендеринга и кадров",
-    version: "v0.6.2",
-    sizeLabel: "1.4 МБ",
-    installed: true,
-    enabled: true,
-    hasUpdate: true,
-    newVersion: "v0.6.5",
-  },
-  {
-    id: "iris",
-    code: "IR",
-    name: "Iris Shaders",
-    summary: "Поддержка шейдеров для Sodium",
-    version: "v1.8.1",
-    sizeLabel: "2.3 МБ",
-    installed: true,
-    enabled: true,
-    hasUpdate: false,
-  },
-  {
-    id: "create",
-    code: "CR",
-    name: "Create",
-    summary: "Механизмы, конвейеры и кинетика",
-    version: "v6.0.2",
-    sizeLabel: "14.8 МБ",
-    installed: true,
-    enabled: true,
-    hasUpdate: true,
-    newVersion: "v6.0.4",
-  },
-  {
-    id: "aeronautics",
-    code: "CA",
-    name: "Create: Aeronautics",
-    summary: "Физические дирижабли и транспорт",
-    version: "v1.2.0",
-    sizeLabel: "8.6 МБ",
-    installed: true,
-    enabled: true,
-    hasUpdate: false,
-  },
-  {
-    id: "jei",
-    code: "JE",
-    name: "Just Enough Items",
-    summary: "Справочник рецептов и предметов",
-    version: "v19.21.0",
-    sizeLabel: "1.9 МБ",
-    installed: true,
-    enabled: true,
-    hasUpdate: true,
-    newVersion: "v19.22.1",
-  },
-  {
-    id: "xaero",
-    code: "XM",
-    name: "Xaero's Minimap",
-    summary: "Миникарта и путевые точки",
-    version: "v24.6.1",
-    sizeLabel: "2.1 МБ",
-    installed: true,
-    enabled: false,
-    hasUpdate: false,
-  },
-  {
-    id: "ferrite",
-    code: "FC",
-    name: "FerriteCore",
-    summary: "Снижение потребления оперативной памяти",
-    version: "v7.0.2",
-    sizeLabel: "0.2 МБ",
-    installed: false,
-    enabled: false,
-    hasUpdate: false,
-  },
-  {
-    id: "entityculling",
-    code: "EC",
-    name: "Entity Culling",
-    summary: "Отсечение невидимых сущностей",
-    version: "v1.7.2",
-    sizeLabel: "0.3 МБ",
-    installed: false,
-    enabled: false,
-    hasUpdate: false,
-  },
-];
-
 export function ModsScreen(): React.ReactElement {
   const backendReachable = useLauncherStore((s) => s.backendReachable);
   const modpacks = useLauncherStore((s) => s.modpacks);
@@ -133,14 +39,23 @@ export function ModsScreen(): React.ReactElement {
     useSlideIndicator(subTab);
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
-  const [modsState, setModsState] = useState<ModItem[]>(DEFAULT_MODS);
+  // Только пользовательские .jar; демо-список модов удалён — экран больше
+  // не показывает выдуманные моды без выбранной сборки.
+  const [modsState, setModsState] = useState<ModItem[]>([]);
   const jarInputRef = useRef<HTMLInputElement | null>(null);
 
   const pack = getSelectedPackFromState({ modpacks, selectedPackId });
 
+  // Реальные моды выбранной сборки подгружаются из манифеста на сервере.
+  const inspectModpack = useLauncherStore((s) => s.inspectModpack);
+  const packId = pack?.id ?? "";
+  useEffect(() => {
+    if (packId) void inspectModpack(packId);
+  }, [packId, inspectModpack]);
+
   const resolvedMods = useMemo<ModItem[]>(() => {
     if (inspectedDetails && inspectedDetails.mods.length > 0) {
-      return inspectedDetails.mods.map((m, idx) => {
+      const realMods: ModItem[] = inspectedDetails.mods.map((m, idx) => {
         const raw = (m.name || m.path.split(/[\\/]/).pop() || `mod-${idx}`).replace(/\.jar$/i, "");
         const letters = raw
           .replace(/[^a-zA-Z0-9]/g, "")
@@ -158,6 +73,8 @@ export function ModsScreen(): React.ReactElement {
           hasUpdate: false,
         };
       });
+      // Пользовательские .jar показываем поверх реального списка сборки.
+      return [...realMods, ...modsState];
     }
     return modsState;
   }, [inspectedDetails, modsState]);
