@@ -6,10 +6,10 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build:ui": "vite build",
+    "build:ui": "vite build && node scripts/deploy-ui.mjs",
     "build:admin": "vite build --config vite.admin.config.ts",
     "icons": "node --experimental-strip-types scripts/make-icon.ts",
-    "build": "tsc --noEmit && vite build && vite build --config vite.admin.config.ts"
+    "build": "tsc --noEmit && vite build && vite build --config vite.admin.config.ts && node scripts/deploy-ui.mjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",
