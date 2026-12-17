@@ -756,7 +756,12 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   selectPack: (packId) => {
     try {
-      localStorage.setItem("stellaria_selected_pack", packId);
+      if (packId) {
+        localStorage.setItem("stellaria_selected_pack", packId);
+      } else {
+        // Пустой id — снять выбор сборки (повторный клик по выбранной карточке).
+        localStorage.removeItem("stellaria_selected_pack");
+      }
     } catch {}
     set({ selectedPackId: packId });
   },

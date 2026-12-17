@@ -111,8 +111,8 @@ export default function App(): React.ReactElement {
       <PxSprite />
       <CosmicPixelField />
       {!introDone ? <SplashScreen onDone={() => setIntroDone(true)} /> : null}
-      <AppShell>
-        <LobbyScreen />
+      <AppShell introDone={introDone}>
+        <LobbyScreen introDone={introDone} />
         <WardrobeScreen />
         <ModpacksScreen />
         <LanScreen />

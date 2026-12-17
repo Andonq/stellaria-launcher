@@ -8,6 +8,7 @@ import {
   IconTrash,
 } from "../components/Icons";
 import { fmtBytes } from "../lib/api";
+import { spotlightMouseMove } from "../lib/motion";
 import { useSlideIndicator } from "../lib/useSlideIndicator";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
 import type { ModpackSummary } from "../types/api";
@@ -318,7 +319,7 @@ export function ModpacksScreen(): React.ReactElement | null {
             Сборки по выбранному фильтру не найдены.
           </div>
         ) : (
-          filteredPacks.map((p) => {
+          filteredPacks.map((p, idx) => {
             const imgSrc = p.icon_url
               ? `${baseUrl}${p.icon_url}?t=${encodeURIComponent(p.updated_at || String(p.revision))}`
               : null;
@@ -326,8 +327,22 @@ export function ModpacksScreen(): React.ReactElement | null {
             return (
               <article
                 key={p.id}
-                className={`pack-card ${isSelected ? "selected" : ""}`}
-                onClick={() => selectPack(p.id)}
+                className={`pack-card spotlight stagger-rise ${isSelected ? "selected" : ""}`}
+                onMouseMove={spotlightMouseMove}
+                style={
+                  idx < 12
+                    ? ({ "--stagger-i": idx } as React.CSSProperties)
+                    : undefined
+                }
+                onClick={() => {
+                  if (isSelected) {
+                    // Повторный клик по выбранной сборке — снять выбор.
+                    selectPack("");
+                    showToast(`Сборка «${p.name}» снята`);
+                  } else {
+                    selectPack(p.id);
+                  }
+                }}
               >
                 <div className="pack-cover">
                   {imgSrc ? (

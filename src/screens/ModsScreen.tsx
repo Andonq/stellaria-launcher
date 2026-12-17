@@ -335,14 +335,22 @@ export function ModsScreen(): React.ReactElement {
         </button>
       </div>
 
-      <div id="mods-list-container" className="mods-list-card">
+      <div
+        id="mods-list-container"
+        className="mods-list-card stagger-rise"
+        style={{ "--stagger-i": 1 } as React.CSSProperties}
+      >
         {!visibleMods.length ? (
           <div style={{ padding: 24, color: "#71717A", fontSize: 13 }}>
             Моды по текущему фильтру не найдены.
           </div>
         ) : (
-          visibleMods.map((mod) => (
-            <div key={mod.id} className="mod-list-row">
+          visibleMods.map((mod, idx) => (
+            <div
+              key={mod.id}
+              className={`mod-list-row${idx < 12 ? " stagger-rise" : ""}`}
+              style={idx < 12 ? ({ "--stagger-i": idx } as React.CSSProperties) : undefined}
+            >
               <div className="mod-row-left">
                 <span className="mod-monogram">{mod.code}</span>
                 <div className="mod-row-info">

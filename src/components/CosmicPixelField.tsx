@@ -8,6 +8,8 @@ interface StarPoint {
   phase: number;
   speed: number;
   baseAlpha: number;
+  vx: number;
+  vy: number;
 }
 
 function seededRandom(seedStart: number): () => number {
@@ -43,6 +45,7 @@ export function CosmicPixelField(): React.ReactElement {
 
     let rafId = 0;
     let lastFrame = 0;
+    let lastDraw = 0;
     let resizeTimer = 0;
 
     const buildScene = () => {
@@ -65,6 +68,10 @@ export function CosmicPixelField(): React.ReactElement {
         phase: rnd() * Math.PI * 2,
         speed: 0.0006 + rnd() * 0.001,
         baseAlpha: 0.04 + rnd() * 0.08,
+        // Медленный деликатный дрейф звёздной пыли (px/сек), чтобы
+        // пространство ощущалось живым, но движение было едва заметным.
+        vx: (rnd() - 0.5) * 3.2,
+        vy: (rnd() - 0.5) * 2.0,
       }));
     };
 
@@ -96,11 +103,20 @@ export function CosmicPixelField(): React.ReactElement {
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, width, height);
 
-      // Sparse subtle monochrome micro-stars
+      // Sparse subtle monochrome micro-stars — с медленным дрейфом
       ctx.fillStyle = "#F4F4F5";
+      const dt = lastDraw > 0 ? Math.min(now - lastDraw, 100) : 0;
+      lastDraw = now;
       for (const s of stars) {
         const twinkle = 0.5 + 0.5 * Math.sin(now * s.speed + s.phase);
         ctx.globalAlpha = s.baseAlpha * (0.45 + 0.55 * twinkle);
+        // Дрейф с мягким.wrap по краям экрана
+        s.x += s.vx * dt * 0.001;
+        s.y += s.vy * dt * 0.001;
+        if (s.x < -4) s.x = width + 4;
+        else if (s.x > width + 4) s.x = -4;
+        if (s.y < -4) s.y = height + 4;
+        else if (s.y > height + 4) s.y = -4;
         ctx.beginPath();
         ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
         ctx.fill();

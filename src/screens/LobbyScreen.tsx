@@ -9,9 +9,11 @@ import {
   IconSettings,
   IconStop,
   IconTrash,
+  IconX,
 } from "../components/Icons";
 import { SkinStage } from "../components/SkinStage";
 import { fmtPlaytime, fmtShortDate } from "../lib/api";
+import { heroParallaxMouseMove, spotlightMouseMove } from "../lib/motion";
 import {
   getSelectedPackFromState,
   HOME_POSE_LABELS,
@@ -56,45 +58,83 @@ const FALLBACK_NEWS: DisplayNewsItem[] = [
   },
 ];
 
-function HeroAirshipArtwork(): React.ReactElement {
+/**
+ * Герой-арт главного экрана: светящаяся звезда Stellaria в ночном небе
+ * вместо дирижабля. Логотип мягко покачивается и тихо светится;
+ * анимация отключается при prefers-reduced-motion.
+ */
+function HeroLogoArtwork(): React.ReactElement {
   return (
     <svg viewBox="0 0 520 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
-        <linearGradient id="ha-sky" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#12141a" />
-          <stop offset="55%" stopColor="#1b1c22" />
+        <linearGradient id="ha-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#151210" />
+          <stop offset="55%" stopColor="#1c1712" />
           <stop offset="100%" stopColor="#26201b" />
         </linearGradient>
+        <radialGradient id="ha-logo-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.14" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </radialGradient>
       </defs>
+
       <rect width="520" height="220" fill="url(#ha-sky)" />
-      {/* Subtle clouds */}
-      <rect x="60" y="168" width="140" height="18" fill="#181920" opacity="0.7" />
-      <rect x="330" y="156" width="160" height="22" fill="#1a1a21" opacity="0.65" />
-      {/* Voxel airship balloon — группа мягко покачивается в воздухе */}
-      <g className="hero-airship">
-        <rect x="196" y="22" width="188" height="72" rx="4" fill="#3a3d46" />
-        <rect x="212" y="14" width="156" height="14" fill="#474b56" />
-        <rect x="212" y="88" width="156" height="14" fill="#2b2d35" />
-        <rect x="184" y="34" width="16" height="48" fill="#32353e" />
-        <rect x="380" y="34" width="16" height="48" fill="#32353e" />
-        {/* Balloon ribs */}
-        <rect x="242" y="18" width="6" height="78" fill="#22242b" />
-        <rect x="288" y="16" width="6" height="82" fill="#22242b" />
-        <rect x="334" y="18" width="6" height="78" fill="#22242b" />
-        {/* Rigging */}
-        <line x1="226" y1="100" x2="246" y2="138" stroke="#52525b" strokeWidth="2" />
-        <line x1="290" y1="100" x2="290" y2="138" stroke="#52525b" strokeWidth="2" />
-        <line x1="354" y1="100" x2="334" y2="138" stroke="#52525b" strokeWidth="2" />
-        {/* Wooden ship hull */}
-        <rect x="220" y="138" width="144" height="32" fill="#5e412c" />
-        <rect x="202" y="132" width="26" height="14" fill="#735036" />
-        <rect x="358" y="128" width="30" height="24" fill="#4b3321" />
-        <rect x="234" y="166" width="114" height="12" fill="#3c281a" />
-        {/* Warm brass portholes / gears */}
-        <rect x="252" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
-        <rect x="284" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
-        <rect x="316" y="146" width="10" height="10" fill="#d99b52" opacity="0.85" />
-        <circle cx="372" cy="140" r="7" stroke="#9f7443" strokeWidth="2.5" fill="none" />
+
+      {/* Неизменные звёзды на небе */}
+      <g fill="#f7e7c4">
+        <circle cx="42" cy="34" r="1.4" opacity="0.7" />
+        <circle cx="96" cy="18" r="1" opacity="0.5" />
+        <circle cx="150" cy="44" r="1.2" opacity="0.6" />
+        <circle cx="210" cy="24" r="1" opacity="0.5" />
+        <circle cx="262" cy="52" r="1.3" opacity="0.65" />
+        <circle cx="318" cy="30" r="1" opacity="0.5" />
+        <circle cx="372" cy="58" r="1.2" opacity="0.6" />
+        <circle cx="428" cy="22" r="1" opacity="0.5" />
+        <circle cx="474" cy="48" r="1.4" opacity="0.7" />
+        <circle cx="64" cy="76" r="1" opacity="0.45" />
+        <circle cx="188" cy="84" r="1" opacity="0.45" />
+        <circle cx="342" cy="92" r="1" opacity="0.4" />
+        <circle cx="492" cy="96" r="1" opacity="0.45" />
+      </g>
+
+      {/* Логотип Stellaria — мягко покачивается в небе и тихо светится */}
+      <g transform="translate(292, 88)">
+        <g className="hero-logo">
+          <circle className="hero-logo-glow" r="56" fill="url(#ha-logo-glow)" />
+          <path
+            d="M12 3l1.9 6.1L20 11l-6.1 1.9L12 19l-1.9-6.1L4 11l6.1-1.9L12 3z"
+            fill="#f6c453"
+            stroke="#ffe6a1"
+            strokeWidth="1.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M12 6.4l1.4 4.5L18 12l-4.6 1.5L12 18l-1.4-4.5L6 12l4.6-1.6L12 6.4z"
+            fill="#fff4cf"
+          />
+        </g>
+      </g>
+
+      {/* Маленькая акцентная искорка неподалёку */}
+      <g transform="translate(212, 52)">
+        <g className="hero-logo hero-logo-sm">
+          <path
+            d="M12 3l1.9 6.1L20 11l-6.1 1.9L12 19l-1.9-6.1L4 11l6.1-1.9L12 3z"
+            fill="#f6c453"
+            opacity="0.9"
+          />
+        </g>
+      </g>
+
+      {/* Дальние пиксельные холмы внизу */}
+      <g opacity="0.9">
+        <rect y="196" width="520" height="24" fill="#17130f" />
+        <rect x="0" y="188" width="72" height="8" fill="#1d1813" />
+        <rect x="88" y="180" width="56" height="16" fill="#1d1813" />
+        <rect x="160" y="188" width="96" height="8" fill="#17130f" />
+        <rect x="272" y="176" width="64" height="20" fill="#1d1813" />
+        <rect x="352" y="186" width="88" height="10" fill="#17130f" />
+        <rect x="456" y="180" width="64" height="16" fill="#1d1813" />
       </g>
     </svg>
   );
@@ -103,7 +143,7 @@ function HeroAirshipArtwork(): React.ReactElement {
 // Каскад появления главной играет один раз — сразу после splash-экрана.
 let lobbyHasEntered = false;
 
-export function LobbyScreen(): React.ReactElement | null {
+export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}): React.ReactElement | null {
   const activeView = useLauncherStore((s) => s.activeView);
   const backendReachable = useLauncherStore((s) => s.backendReachable);
   const authenticated = useLauncherStore((s) => s.authenticated);
@@ -128,6 +168,7 @@ export function LobbyScreen(): React.ReactElement | null {
   const refreshSystemInfo = useLauncherStore((s) => s.refreshSystemInfo);
   const openNewsModal = useLauncherStore((s) => s.openNewsModal);
   const playPack = useLauncherStore((s) => s.playPack);
+  const selectPack = useLauncherStore((s) => s.selectPack);
   const syncPack = useLauncherStore((s) => s.syncPack);
   const uninstallPack = useLauncherStore((s) => s.uninstallPack);
   const stopGame = useLauncherStore((s) => s.stopGame);
@@ -146,11 +187,12 @@ export function LobbyScreen(): React.ReactElement | null {
     setConfirmDelete(false);
   }, [selectedPackId]);
 
-  // Каскад блоков — только при первом входе на главную (после splash).
-  const enterCascadeRef = useRef(!lobbyHasEntered);
+  // Каскад блоков — только при первом входе на главную (после splash-экрана).
+  // Ждём конца анимации ухода splash, чтобы сцена собиралась «под» уходящим затемнением.
+  const cascadeEnter = introDone && !lobbyHasEntered;
   useEffect(() => {
-    lobbyHasEntered = true;
-  }, []);
+    if (introDone) lobbyHasEntered = true;
+  }, [introDone]);
 
   // Мягкий отклик 3D-сцены при переключении стойки/анимации.
   const [poseSettle, setPoseSettle] = useState(false);
@@ -287,10 +329,10 @@ export function LobbyScreen(): React.ReactElement | null {
   return (
     <section
       id="view-lobby"
-      className={`home-grid${enterCascadeRef.current ? " cascade-enter" : ""}`}
+      className={`home-grid${cascadeEnter ? " cascade-enter" : ""}`}
     >
       {/* Row 1: Full-Width Hero Active Modpack Card */}
-      <div className="hero-card">
+      <div className="hero-card spotlight" onMouseMove={heroParallaxMouseMove}>
         <div className="hero-card-content">
           <div className="hero-eyebrow">
             {pack ? "СЕГОДНЯ ИГРАЕМ" : "STELLARIA"}
@@ -408,6 +450,20 @@ export function LobbyScreen(): React.ReactElement | null {
                 >
                   <IconBox size={16} />
                 </button>
+
+                <button
+                  id="dock-remove-pack-btn"
+                  type="button"
+                  className="btn-icon"
+                  title="Убрать сборку с главного экрана"
+                  aria-label={`Убрать сборку ${packName} с главного экрана`}
+                  onClick={() => {
+                    selectPack("");
+                    showToast(`Сборка «${packName}» убрана с главного экрана`);
+                  }}
+                >
+                  <IconX size={15} />
+                </button>
               </>
             ) : (
               <button
@@ -449,7 +505,7 @@ export function LobbyScreen(): React.ReactElement | null {
           {packIconUrl ? (
             <img src={packIconUrl} alt="" />
           ) : (
-            <HeroAirshipArtwork />
+            <HeroLogoArtwork />
           )}
           <div className="hero-artwork-mask" />
         </div>
@@ -467,7 +523,11 @@ export function LobbyScreen(): React.ReactElement | null {
 
       {/* Row 2: 65% News Changelog / 35% Character Studio */}
       <div className="home-bottom">
-        <div id="lobby-news-card" className="surface-card">
+        <div
+          id="lobby-news-card"
+          className="surface-card spotlight stagger-rise"
+          onMouseMove={spotlightMouseMove}
+        >
           <div className="card-head">
             <div className="card-title-group">
               <h2 className="card-title">Новости и обновления</h2>
@@ -548,7 +608,7 @@ export function LobbyScreen(): React.ReactElement | null {
           </div>
         </div>
 
-        <div className="surface-card">
+        <div className="surface-card spotlight stagger-rise" onMouseMove={spotlightMouseMove}>
           <div className="card-head">
             <h2 className="card-title">Персонаж</h2>
           </div>

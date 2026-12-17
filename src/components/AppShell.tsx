@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { motion } from "framer-motion";
+import { SPRING_SOFT } from "../lib/motion";
 import {
   getSelectedPackFromState,
   useLauncherStore,
@@ -20,9 +22,11 @@ import { PixelHeadCanvas } from "./PxIcon";
 
 interface AppShellProps {
   children: ReactNode;
+  /** Интро завершено — сайдбар и топбар мягко въезжают после splash. */
+  introDone?: boolean;
 }
 
-export function AppShell({ children }: AppShellProps): React.ReactElement {
+export function AppShell({ children, introDone = false }: AppShellProps): React.ReactElement {
   const authenticated = useLauncherStore((s) => s.authenticated);
   const elyAuthenticated = useLauncherStore((s) => s.elyAuthenticated);
   const elySkinUrl = useLauncherStore((s) => s.elySkinUrl);
@@ -134,7 +138,10 @@ export function AppShell({ children }: AppShellProps): React.ReactElement {
   const viewTransitionKey = `${activeView}-${activeView === "modpacks" ? modpacksMode : "main"}`;
 
   return (
-    <div id="launcher-shell" className="app-shell">
+    <div
+      id="launcher-shell"
+      className={`app-shell${introDone ? " shell-enter" : ""}`}
+    >
       {/* Top Bar (40px, clean & restrained) */}
       <header className="topbar" data-tauri-drag-region>
         <div className="topbar-left">
@@ -254,13 +261,14 @@ export function AppShell({ children }: AppShellProps): React.ReactElement {
           </button>
 
           <nav className="sidebar-nav" aria-label="Разделы">
-            <span
+            <motion.span
               className="nav-sliding-pill"
               aria-hidden="true"
-              style={{
+              animate={{
+                y: Math.max(0, activeNavIdx) * 40,
                 opacity: activeNavIdx >= 0 ? 1 : 0,
-                transform: `translateY(${Math.max(0, activeNavIdx) * 40}px)`,
               }}
+              transition={SPRING_SOFT}
             />
 
             <button
