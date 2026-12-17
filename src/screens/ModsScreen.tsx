@@ -28,6 +28,7 @@ export function ModsScreen(): React.ReactElement {
   const modpacks = useLauncherStore((s) => s.modpacks);
   const selectedPackId = useLauncherStore((s) => s.selectedPackId);
   const inspectedDetails = useLauncherStore((s) => s.inspectedDetails);
+  const inspectedPackId = useLauncherStore((s) => s.inspectedPackId);
   const openPackFolder = useLauncherStore((s) => s.openPackFolder);
   const openDataDir = useLauncherStore((s) => s.openDataDir);
   const showToast = useLauncherStore((s) => s.showToast);
@@ -42,9 +43,12 @@ export function ModsScreen(): React.ReactElement {
   // Только пользовательские .jar; демо-список модов удалён — экран больше
   // не показывает выдуманные моды без выбранной сборки.
   const [modsState, setModsState] = useState<ModItem[]>([]);
+  // Локальные переключения «включён/выключен» для модов сборки (per-mod бэкенда нет).
+  const [enabledOverrides, setEnabledOverrides] = useState<Record<string, boolean>>({});
   const jarInputRef = useRef<HTMLInputElement | null>(null);
 
   const pack = getSelectedPackFromState({ modpacks, selectedPackId });
+  const packInstalled = pack?.installed === true;
 
   // Реальные моды выбранной сборки подгружаются из манифеста на сервере.
   const inspectModpack = useLauncherStore((s) => s.inspectModpack);
@@ -54,7 +58,14 @@ export function ModsScreen(): React.ReactElement {
   }, [packId, inspectModpack]);
 
   const resolvedMods = useMemo<ModItem[]>(() => {
-    if (inspectedDetails && inspectedDetails.mods.length > 0) {
+    // Показываем манифест только если детали реально текущей выбранной сборки:
+    // иначе после снятия выбора висят моды ранее выбранной сборки.
+    if (
+      pack &&
+      inspectedPackId === pack.id &&
+      inspectedDetails &&
+      inspectedDetails.mods.length > 0
+    ) {
       const realMods: ModItem[] = inspectedDetails.mods.map((m, idx) => {
         const raw = (m.name || m.path.split(/[\\/]/).pop() || `mod-${idx}`).replace(/\.jar$/i, "");
         const letters = raw
@@ -68,8 +79,9 @@ export function ModsScreen(): React.ReactElement {
           summary: m.path,
           version: m.source === "cdn" ? "CDN" : "Сборка",
           sizeLabel: fmtBytes(m.size),
-          installed: true,
-          enabled: true,
+          // Моды считаются установленными только вместе со сборкой.
+          installed: packInstalled,
+          enabled: enabledOverrides[m.path] ?? packInstalled,
           hasUpdate: false,
         };
       });
@@ -77,7 +89,7 @@ export function ModsScreen(): React.ReactElement {
       return [...realMods, ...modsState];
     }
     return modsState;
-  }, [inspectedDetails, modsState]);
+  }, [pack, inspectedPackId, inspectedDetails, modsState, packInstalled, enabledOverrides]);
 
   const installedCount = resolvedMods.filter((m) => m.installed).length;
   const updatesCount = resolvedMods.filter((m) => m.hasUpdate).length;
@@ -97,21 +109,24 @@ export function ModsScreen(): React.ReactElement {
 
   const toggleMod = (id: string) => {
     const mod = resolvedMods.find((m) => m.id === id);
-    setModsState((prev) =>
-      prev.map((m) =>
-        m.id === id
-          ? { ...m, installed: true, enabled: !m.enabled }
-          : m
-      )
-    );
-    if (mod) {
-      showToast(
-        mod.enabled
-          ? `Мод «${mod.name}» выключен`
-          : `Мод «${mod.name}» включён`,
-        "success"
+    if (!mod) return;
+    if (modsState.some((m) => m.id === id)) {
+      setModsState((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m))
       );
+    } else {
+      // Моды сборки: переключение храним локально в overrides.
+      setEnabledOverrides((prev) => ({
+        ...prev,
+        [id]: !(prev[id] ?? packInstalled),
+      }));
     }
+    showToast(
+      mod.enabled
+        ? `Мод «${mod.name}» выключен`
+        : `Мод «${mod.name}» включён`,
+      "success"
+    );
   };
 
   const updateMod = (id: string) => {
@@ -328,7 +343,11 @@ export function ModsScreen(): React.ReactElement {
       >
         {!visibleMods.length ? (
           <div style={{ padding: 24, color: "#71717A", fontSize: 13 }}>
-            Моды по текущему фильтру не найдены.
+            {!pack
+              ? "Сборка не выбрана — выберите её на главной или во вкладке «Сборки»."
+              : subTab === "installed" && !packInstalled
+                ? "Сборка не установлена — установите её на главной, и моды появятся здесь."
+                : "Моды по текущему фильтру не найдены."}
           </div>
         ) : (
           visibleMods.map((mod, idx) => (
