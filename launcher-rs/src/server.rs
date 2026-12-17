@@ -2373,6 +2373,86 @@ async fn get_launcher_news(State(rt): State<Arc<LauncherRuntime>>) -> Json<Value
 }
 
 // ---------------------------------------------------------------------------
+// Скриншоты сборки: instances/<slug>/screenshots.
+// ---------------------------------------------------------------------------
+
+fn screenshots_dir(slug: &str) -> PathBuf {
+    config::get_instances_dir().join(slug).join("screenshots")
+}
+
+/// Список png-скриншотов сборки: newest first.
+async fn list_screenshots(Path(slug): Path<String>) -> ApiResult {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(HttpError::new(StatusCode::BAD_REQUEST, "Некорректный slug сборки"));
+    }
+    let dir = screenshots_dir(&slug);
+    let mut shots: Vec<(String, u64, u64)> = Vec::new();
+    let rd = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(_) => return Ok(Json(json!({ "screenshots": [] }))),
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let is_png = path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("png"))
+            .unwrap_or(false);
+        if !is_png || !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        shots.push((name, meta.len(), modified_ms));
+    }
+    shots.sort_by(|a, b| b.2.cmp(&a.2));
+    let items: Vec<Value> = shots
+        .into_iter()
+        .map(|(name, size, modified_ms)| {
+            json!({ "name": name, "size": size, "modified_ms": modified_ms })
+        })
+        .collect();
+    Ok(Json(json!({ "screenshots": items })))
+}
+
+/// Отдача одного скриншота. Имя жёстко проверяется: только файлы в папке screenshots.
+async fn serve_screenshot(
+    Path((slug, name)): Path<(String, String)>,
+) -> Result<Response, HttpError> {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(HttpError::new(StatusCode::BAD_REQUEST, "Некорректный slug сборки"));
+    }
+    if name.is_empty()
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+    {
+        return Err(HttpError::new(StatusCode::BAD_REQUEST, "Некорректное имя файла"));
+    }
+    let path = screenshots_dir(&slug).join(name);
+    if !path.is_file() {
+        return Err(HttpError::new(StatusCode::NOT_FOUND, "Скриншот не найден"));
+    }
+    let bytes = fs::read(&path)
+        .map_err(|e| HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok((
+        [(header::CONTENT_TYPE, "image/png")],
+        [(header::CACHE_CONTROL, "no-cache")],
+        Body::from(bytes),
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------------------
 // Сборка роутера и запуск (зеркало `app` + `uvicorn.run`).
 // ---------------------------------------------------------------------------
 
@@ -2407,6 +2487,11 @@ pub fn build_app(rt: Arc<LauncherRuntime>) -> Router<()> {
         .route("/modpacks/{pack_id}/sync", post(sync_only))
         .route("/modpacks/{slug}/open-folder", post(open_pack_folder))
         .route("/modpacks/{slug}/uninstall", post(uninstall_modpack))
+        .route("/modpacks/{slug}/screenshots", get(list_screenshots))
+        .route(
+            "/modpacks/{slug}/screenshots/{name}",
+            get(serve_screenshot),
+        )
         .route("/game/stop", post(stop_game))
         // LAN.
         .route("/rooms", get(list_rooms))

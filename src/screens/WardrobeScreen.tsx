@@ -9,6 +9,7 @@ import {
   IconUpload,
 } from "../components/Icons";
 import { PixelHeadCanvas } from "../components/PxIcon";
+import { FileDropOverlay } from "../components/FileDropOverlay";
 import { SkinStage } from "../components/SkinStage";
 import { api } from "../lib/api";
 import { useSlideIndicator } from "../lib/useSlideIndicator";
@@ -53,6 +54,7 @@ const BUILTIN_SKIN_PRESETS: SavedSkinPreset[] = [
 
 const SKIN_LIBRARY_KEY = "stellaria_skin_library";
 const SKIN_LIBRARY_LIMIT = 24;
+const PNG_EXTS = [".png"];
 
 function readSkinLibrary(): LibrarySkin[] {
   try {
@@ -164,10 +166,7 @@ export function WardrobeScreen(): React.ReactElement | null {
   const displayNick = authenticated && user?.username ? user.username : "Steve";
   const animLabel = HOME_POSE_LABELS[pose] ?? "Стойка";
 
-  const handleSkinFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const applySkinFile = async (file: File) => {
     setSkinBusy(true);
     try {
       // 1) Всегда сохраняем в локальную галерею и показываем в предпросмотре
@@ -191,14 +190,22 @@ export function WardrobeScreen(): React.ReactElement | null {
       if (backendReachable && authenticated) {
         await uploadSkinFile(file, skinModel);
         setPreviewOverrideUrl(null);
+        showToast(`Скин «${name}» применён и загружен на сервер`, "success");
       } else {
         showToast("Скин сохранён в галерею (предпросмотр без сервера)");
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setSkinBusy(false);
     }
+  };
+
+  const handleSkinFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    void applySkinFile(file);
   };
 
   // Смена Classic/Slim: переключает предпросмотр и сохраняет модель на сервере
@@ -395,7 +402,7 @@ export function WardrobeScreen(): React.ReactElement | null {
               type="file"
               accept="image/png,.png"
               className="hidden"
-              onChange={(e) => void handleSkinFile(e)}
+              onChange={handleSkinFile}
             />
 
             <div>
@@ -676,6 +683,16 @@ export function WardrobeScreen(): React.ReactElement | null {
           </div>
         </div>
       </div>
+
+      <FileDropOverlay
+        enabled
+        extensions={PNG_EXTS}
+        label="Отпустите .png — скин применится"
+        hint="Файл сохранится в галерею и, при входе, загрузится на сервер"
+        onFiles={(files) => {
+          if (files[0]) void applySkinFile(files[0]);
+        }}
+      />
     </section>
   );
 }

@@ -295,6 +295,31 @@ textarea {
   padding-left: 32px;
 }
 
+.search-box.has-clear .field-input {
+  padding-right: 30px;
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.search-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+}
+
 /* Native Switch */
 .ui-switch {
   position: relative;
@@ -2093,11 +2118,19 @@ input[type="range"].clean-range {
   font-size: 12.5px;
 }
 
-.toast-pill {
+.toast-stack {
   position: fixed;
   right: 20px;
   bottom: 20px;
   z-index: 110;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast-pill {
   padding: 10px 14px;
   border-radius: var(--radius-md);
   background: #18181c;
@@ -2106,7 +2139,253 @@ input[type="range"].clean-range {
   font-size: 12.5px;
   font-weight: 500;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
-  animation: popover-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  max-width: 340px;
+}
+
+.toast-pill.tone-success {
+  border-color: rgba(74, 222, 128, 0.38);
+}
+
+.toast-pill.tone-error {
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
+/* ==========================================================================
+   UX-ДОПОЛНЕНИЯ: запуск, drag & drop, быстрый доступ, скриншоты, фильтры
+   ========================================================================== */
+
+/* Кнопка живого запуска: лёгкая пульсация, чтобы было видно «идёт работа» */
+.btn-primary.is-launching {
+  animation: launch-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes launch-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.08);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.02);
+  }
+}
+
+/* Кнопка «адрес скопирован» на экране друзей */
+.btn-icon.copied {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+/* Фильтр состояния модов (Все / Включённые / Выключенные) */
+.mods-state-seg {
+  display: flex;
+  gap: 4px;
+}
+
+.mods-state-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.mods-state-chip:hover {
+  color: var(--text-secondary);
+  border-color: var(--border-hover);
+}
+
+.mods-state-chip.active {
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* Оверлей drag & drop (.jar на модах, .png на скинах) */
+.file-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 9, 11, 0.72);
+  backdrop-filter: blur(3px);
+  animation: drop-fade-in 140ms ease both;
+  pointer-events: none;
+}
+
+@keyframes drop-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.file-drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 42px 64px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-lg, 16px);
+  background: rgba(255, 255, 255, 0.03);
+  text-align: center;
+}
+
+.file-drop-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.file-drop-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Карточка быстрого доступа на главной (LAN-мир или прошлая сборка) */
+.quick-access {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 16px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.quick-access-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.6);
+  flex-shrink: 0;
+}
+
+.quick-access-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-access-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.quick-access-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Модалка скриншотов сборки */
+.shots-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(3px);
+  animation: drop-fade-in 160ms ease both;
+}
+
+.shots-modal {
+  width: min(760px, calc(100vw - 48px));
+  max-height: min(640px, calc(100vh - 64px));
+  display: flex;
+  flex-direction: column;
+  background: #131316;
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-lg, 16px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  animation: popover-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.shots-body {
+  padding: 4px 20px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shots-empty {
+  padding: 28px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.shots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.shots-tile {
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #0c0c0f;
+  cursor: pointer;
+  aspect-ratio: 16 / 9;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.shots-tile:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  transform: translateY(-1px);
+}
+
+.shots-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.shots-tile-action {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.shots-tile:hover .shots-tile-action,
+.shots-tile-action.done {
+  opacity: 1;
+}
+
+.shots-tile-action.done {
+  color: #4ade80;
 }
 
 /* ==========================================================================

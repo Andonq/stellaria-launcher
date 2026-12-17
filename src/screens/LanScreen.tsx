@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { IconCopy, IconRefresh } from "../components/Icons";
+import { IconCheck, IconCopy, IconRefresh } from "../components/Icons";
 import { PixelHeadCanvas } from "../components/PxIcon";
 import { useLauncherStore } from "../state/useLauncherStore";
 
@@ -20,6 +20,8 @@ export function LanScreen(): React.ReactElement | null {
   const [roomName, setRoomName] = useState("");
   const [portInput, setPortInput] = useState("");
   const [packIdInput, setPackIdInput] = useState("");
+  // Копирование адреса: иконка на мгновение превращается в галочку.
+  const [addrCopied, setAddrCopied] = useState(false);
 
   const detPort = snapshot?.detected_lan_port ?? null;
   const hostRoom = snapshot?.host_room ?? null;
@@ -41,7 +43,9 @@ export function LanScreen(): React.ReactElement | null {
     const addr = guestRoom?.address;
     if (!addr) return;
     void navigator.clipboard.writeText(addr);
-    showToast(`Скопировано: ${addr}`);
+    setAddrCopied(true);
+    window.setTimeout(() => setAddrCopied(false), 1600);
+    showToast(`Скопировано: ${addr}`, "success");
   };
 
   return (
@@ -137,11 +141,11 @@ export function LanScreen(): React.ReactElement | null {
                     <button
                       id="copy-guest-addr-btn"
                       type="button"
-                      className="btn-icon btn-sm"
-                      title="Копировать адрес"
+                      className={`btn-icon btn-sm${addrCopied ? " copied" : ""}`}
+                      title={addrCopied ? "Скопировано" : "Копировать адрес"}
                       onClick={copyGuestAddress}
                     >
-                      <IconCopy size={13} />
+                      {addrCopied ? <IconCheck size={13} /> : <IconCopy size={13} />}
                     </button>
                     <button
                       id="leave-room-btn"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   IconArrowRight,
   IconBox,
+  IconCamera,
   IconChevronLeft,
   IconChevronRight,
   IconFolder,
@@ -11,6 +12,7 @@ import {
   IconTrash,
   IconX,
 } from "../components/Icons";
+import { ScreenshotsModal } from "../components/ScreenshotsModal";
 import { SkinStage } from "../components/SkinStage";
 import { fmtPlaytime, fmtShortDate } from "../lib/api";
 import { heroParallaxMouseMove, spotlightMouseMove } from "../lib/motion";
@@ -178,9 +180,12 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
   const stepPose = useLauncherStore((s) => s.stepPose);
   const setPose = useLauncherStore((s) => s.setPose);
   const showToast = useLauncherStore((s) => s.showToast);
+  const launch = useLauncherStore((s) => s.launch);
+  const cancelLaunch = useLauncherStore((s) => s.cancelLaunch);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [shotsOpen, setShotsOpen] = useState(false);
 
   // При смене выбранной сборки сбрасываем подтверждение удаления.
   useEffect(() => {
@@ -223,6 +228,8 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
   const progressPct = Number(snapshot?.progress?.percent || 0);
   const progressMsg = snapshot?.progress?.message || "";
   const isInstalling = !!progressMsg && progressPct > 0 && progressPct < 100;
+  // Живой запуск: стадия и процент идут от SSE-событий бэкенда.
+  const launching = !!launch && !running;
   const playtimeSeconds = pack
     ? Number(snapshot?.playtime_by_slug?.[pack.slug] || 0)
     : 0;
@@ -326,6 +333,18 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
   const animLabel = HOME_POSE_LABELS[pose] ?? "Стойка";
   const pauseLobbyStage = consoleOpen || !!newsModalItem || running;
 
+  // Сборка, в которую играли дольше всего — для карточки быстрого доступа.
+  const playtimeMap = snapshot?.playtime_by_slug || {};
+  let lastPlayed: (typeof modpacks)[number] | null = null;
+  let lastPlayedSec = 0;
+  for (const p of modpacks) {
+    const sec = Number(playtimeMap[p.slug] || 0);
+    if (sec > lastPlayedSec) {
+      lastPlayedSec = sec;
+      lastPlayed = p;
+    }
+  }
+
   return (
     <section
       id="view-lobby"
@@ -372,6 +391,28 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
                     <IconStop size={13} />
                     <span id="main-play-label">Остановить</span>
                   </button>
+                ) : launching && launch ? (
+                  <>
+                    <button
+                      id="main-launch-btn"
+                      type="button"
+                      className="btn-primary is-launching"
+                      disabled
+                      title="Идёт запуск игры"
+                    >
+                      <IconArrowRight size={13} />
+                      <span>
+                        {launch.stage}… {launch.percent}%
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={cancelLaunch}
+                    >
+                      Отмена
+                    </button>
+                  </>
                 ) : isInstalling ? (
                   <button
                     id="main-install-btn"
@@ -477,16 +518,29 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
               </button>
             )}
 
-            <button
-              id="hero-pack-settings-btn"
-              type="button"
-              className="btn-icon"
-              title="Настройки сборки"
-              aria-label="Настройки сборки"
-              onClick={() => void openSettings()}
-            >
-              <IconSettings size={16} />
-            </button>
+                <button
+                  id="hero-pack-settings-btn"
+                  type="button"
+                  className="btn-icon"
+                  title="Настройки сборки"
+                  aria-label="Настройки сборки"
+                  onClick={() => void openSettings()}
+                >
+                  <IconSettings size={16} />
+                </button>
+
+                {pack && pack.installed ? (
+                  <button
+                    id="hero-screenshots-btn"
+                    type="button"
+                    className="btn-icon"
+                    title="Скриншоты сборки"
+                    aria-label="Скриншоты сборки"
+                    onClick={() => setShotsOpen(true)}
+                  >
+                    <IconCamera size={16} />
+                  </button>
+                ) : null}
 
             <button
               id="tile-folder"
@@ -510,12 +564,14 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
           <div className="hero-artwork-mask" />
         </div>
 
-        {isInstalling ? (
+        {isInstalling || launching ? (
           <div className="hero-progress-line">
             <div
               id="progress-bar"
               className="hero-progress-fill"
-              style={{ width: `${progressPct}%` }}
+              style={{
+                width: `${launching && launch ? launch.percent : progressPct}%`,
+              }}
             />
           </div>
         ) : null}
@@ -606,6 +662,57 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
               );
             })}
           </div>
+
+          {/* Быстрый доступ: LAN-мир или прошлая сборка */}
+          {hostRoom || lastPlayed ? (
+            <div className="quick-access">
+              {hostRoom ? (
+                <>
+                  <span className="quick-access-dot" aria-hidden="true" />
+                  <div className="quick-access-main">
+                    <span className="quick-access-title">Ваш LAN-мир онлайн</span>
+                    <span className="quick-access-sub">
+                      {hostRoom.name} · порт {hostRoom.local_port}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void openLan()}
+                  >
+                    К комнате
+                  </button>
+                </>
+              ) : lastPlayed ? (
+                <>
+                  <div className="quick-access-main">
+                    <span className="quick-access-title">Недавно играли</span>
+                    <span className="quick-access-sub">
+                      {lastPlayed.name} · {fmtPlaytime(lastPlayedSec)} в игре
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary btn-sm"
+                    onClick={() => {
+                      selectPack(lastPlayed.id);
+                      void playPack(lastPlayed.id);
+                    }}
+                  >
+                    <IconPlay size={12} />
+                    <span>Играть</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void openAllPacks()}
+                  >
+                    Сменить
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className="surface-card spotlight stagger-rise" onMouseMove={spotlightMouseMove}>
@@ -677,6 +784,14 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
           </div>
         </div>
       </div>
+
+      {shotsOpen && pack ? (
+        <ScreenshotsModal
+          slug={pack.slug}
+          packName={packName}
+          onClose={() => setShotsOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

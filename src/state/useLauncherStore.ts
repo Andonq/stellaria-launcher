@@ -43,6 +43,20 @@ export const POSE_LABELS: Record<CharacterPose, string> = {
   wave: "✦ Привет",
 };
 
+export type ToastTone = "info" | "success" | "error";
+
+export interface ToastItem {
+  id: number;
+  msg: string;
+  tone: ToastTone;
+}
+
+/** Состояние живого запуска игры: стадия + процент (кнопка и полоса прогресса). */
+export interface LaunchState {
+  stage: string;
+  percent: number;
+}
+
 interface LauncherStoreState {
   bootstrapped: boolean;
   backendReachable: boolean;
@@ -63,7 +77,8 @@ interface LauncherStoreState {
 
   consoleOpen: boolean;
   newsModalItem: NewsItem | null;
-  toastMessage: string | null;
+  toasts: ToastItem[];
+  launch: LaunchState | null;
 
   snapshot: LauncherSnapshot | null;
   modpacks: ModpackSummary[];
@@ -83,7 +98,8 @@ interface LauncherStoreState {
   serverStatusText: string;
   skinSeen: boolean;
 
-  showToast: (msg: string) => void;
+  showToast: (msg: string, tone?: ToastTone) => void;
+  cancelLaunch: () => void;
   setActiveView: (view: ActiveView, tileId?: string) => void;
   closeAllViews: () => void;
   setConsoleOpen: (open: boolean) => void;
@@ -153,7 +169,7 @@ interface LauncherStoreState {
   handleSseEvent: (ev: LauncherSseEvent) => void;
 }
 
-let toastTimer = 0;
+let toastSeq = 0;
 
 function readSelectedPackId(): string {
   try {
@@ -217,7 +233,8 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
 
   consoleOpen: false,
   newsModalItem: null,
-  toastMessage: null,
+  toasts: [],
+  launch: null,
 
   snapshot: null,
   modpacks: [],
@@ -237,12 +254,20 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   serverStatusText: "Гость · Steve",
   skinSeen: readSkinSeen(),
 
-  showToast: (msg: string) => {
-    set({ toastMessage: msg });
-    window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-      set({ toastMessage: null });
-    }, 3200);
+  showToast: (msg, tone = "info") => {
+    const id = ++toastSeq;
+    // Стек тостов: максимум 4 штуки, самый старый вытесняется.
+    set({ toasts: [...get().toasts, { id, msg, tone }].slice(-4) });
+    window.setTimeout(() => {
+      set({ toasts: get().toasts.filter((t) => t.id !== id) });
+    }, 2800);
+  },
+
+  cancelLaunch: () => {
+    if (!get().launch) return;
+    set({ launch: null });
+    get().showToast("Запуск отменён");
+    void get().stopGame();
   },
 
   setActiveView: (view, tileId) => {
@@ -719,6 +744,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       activeView: "lobby",
       consoleOpen: false,
       newsModalItem: null,
+      launch: null,
       serverStatusText: "Вход не выполнен",
     });
     get().showToast("Вы вышли из аккаунта · Персонаж сброшен к Steve");
@@ -735,6 +761,15 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         // возвращал несуществующую сборку при следующем запуске.
         try {
           localStorage.removeItem("stellaria_selected_pack");
+        } catch {}
+      }
+      if (!selId && packs.length === 1) {
+        // Выбор пуст и сборка ровно одна — выбираем её автоматически,
+        // иначе главная показывает «Выбрать сборку», хотя сборка есть
+        // (и на экране «Моды» она видна).
+        selId = packs[0].id;
+        try {
+          localStorage.setItem("stellaria_selected_pack", selId);
         } catch {}
       }
       const prov = get().snapshot?.auth?.provider;
@@ -798,6 +833,8 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     }
     get().selectPack(packId);
     get().closeAllViews();
+    // Живой запуск: сразу показываем первую стадию, дальше её ведёт бэкенд.
+    set({ launch: { stage: "Проверка файлов", percent: 0 } });
     try {
       await api(`/api/modpacks/${packId}/play`, {
         method: "POST",
@@ -806,8 +843,10 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       get().showToast("Запуск игры начат");
       void get().loadModpacks();
     } catch (err) {
+      set({ launch: null });
       get().showToast(
-        `Ошибка: ${err instanceof Error ? err.message : String(err)}`
+        `Ошибка: ${err instanceof Error ? err.message : String(err)}`,
+        "error"
       );
     }
   },
@@ -840,6 +879,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   },
 
   stopGame: async () => {
+    set({ launch: null });
     await api("/api/game/stop", { method: "POST" });
     get().showToast("Остановка игры...");
   },
@@ -1015,6 +1055,35 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
     if (!snap) return;
 
     if (msg.type === "progress") {
+      // Живой запуск: переводим стадию по сообщениям бэкенда.
+      const curLaunch = get().launch;
+      if (curLaunch) {
+        const m = msg.data.message.toLowerCase();
+        let stage = curLaunch.stage;
+        if (
+          m.includes("скач") ||
+          m.includes("download") ||
+          m.includes("устан") ||
+          m.includes("install") ||
+          m.includes("загруз") ||
+          m.includes("копиру")
+        ) {
+          stage = "Скачивание";
+        }
+        if (
+          msg.data.percent >= 100 ||
+          m.includes("запуск") ||
+          m.includes("launch") ||
+          m.includes("старт")
+        ) {
+          stage = "Запуск игры";
+        }
+        const percent = Math.max(
+          0,
+          Math.min(100, Math.round(msg.data.percent || 0))
+        );
+        set({ launch: { stage, percent } });
+      }
       set({
         snapshot: {
           ...snap,
@@ -1038,6 +1107,7 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
         nextPt[msg.data.slug] = msg.data.playtime_seconds;
       }
       set({
+        launch: null,
         snapshot: {
           ...snap,
           game_running: running,

@@ -1,10 +1,14 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
-import { IconFolder, IconPlus, IconSearch } from "../components/Icons";
+import { IconFolder, IconPlus, IconSearch, IconX } from "../components/Icons";
+import { FileDropOverlay } from "../components/FileDropOverlay";
 import { fmtBytes } from "../lib/api";
 import { useSlideIndicator } from "../lib/useSlideIndicator";
 import { getSelectedPackFromState, useLauncherStore } from "../state/useLauncherStore";
 
 type ModsTab = "catalog" | "installed" | "updates";
+type StateFilter = "all" | "on" | "off";
+
+const JAR_EXTS = [".jar"];
 
 interface ModItem {
   id: string;
@@ -128,6 +132,7 @@ export function ModsScreen(): React.ReactElement {
   const { containerRef: subtabsRef, indicatorStyle: subtabLineStyle } =
     useSlideIndicator(subTab);
   const [search, setSearch] = useState("");
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [modsState, setModsState] = useState<ModItem[]>(DEFAULT_MODS);
   const jarInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -164,6 +169,8 @@ export function ModsScreen(): React.ReactElement {
   const visibleMods = resolvedMods.filter((m) => {
     if (subTab === "installed" && !m.installed) return false;
     if (subTab === "updates" && !m.hasUpdate) return false;
+    if (stateFilter === "on" && !m.enabled) return false;
+    if (stateFilter === "off" && m.enabled) return false;
     if (!q) return true;
     return (
       m.name.toLowerCase().includes(q) ||
@@ -172,6 +179,7 @@ export function ModsScreen(): React.ReactElement {
   });
 
   const toggleMod = (id: string) => {
+    const mod = resolvedMods.find((m) => m.id === id);
     setModsState((prev) =>
       prev.map((m) =>
         m.id === id
@@ -179,6 +187,14 @@ export function ModsScreen(): React.ReactElement {
           : m
       )
     );
+    if (mod) {
+      showToast(
+        mod.enabled
+          ? `Мод «${mod.name}» выключен`
+          : `Мод «${mod.name}» включён`,
+        "success"
+      );
+    }
   };
 
   const updateMod = (id: string) => {
@@ -208,28 +224,43 @@ export function ModsScreen(): React.ReactElement {
     }
   };
 
-  const handleAddJar = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    const cleanName = file.name.replace(/\.jar$/i, "");
-    const code = cleanName.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "JR";
-    setModsState((prev) => [
-      {
-        id: `custom-${Date.now()}`,
-        code,
-        name: cleanName,
-        summary: "Пользовательский .jar файл",
-        version: "Локально",
-        sizeLabel: fmtBytes(file.size),
-        installed: true,
-        enabled: true,
-        hasUpdate: false,
-      },
-      ...prev,
-    ]);
+  const addJarFiles = (files: File[]) => {
+    if (!files.length) return;
+    setModsState((prev) => {
+      let next = prev;
+      files.forEach((file, i) => {
+        const cleanName = file.name.replace(/\.jar$/i, "");
+        const code = cleanName.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "JR";
+        next = [
+          {
+            id: `custom-${Date.now()}-${i}`,
+            code,
+            name: cleanName,
+            summary: "Пользовательский .jar файл",
+            version: "Локально",
+            sizeLabel: fmtBytes(file.size),
+            installed: true,
+            enabled: true,
+            hasUpdate: false,
+          },
+          ...next,
+        ];
+      });
+      return next;
+    });
     setSubTab("installed");
-    showToast(`Добавлен ${file.name}`);
+    showToast(
+      files.length === 1
+        ? `Добавлен ${files[0].name}`
+        : `Добавлено модов: ${files.length}`,
+      "success"
+    );
+  };
+
+  const handleAddJar = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    addJarFiles(files);
   };
 
   return (
@@ -238,12 +269,32 @@ export function ModsScreen(): React.ReactElement {
         <div className="page-header-left">
           <h1 className="page-title">Моды</h1>
           <span className="mono" style={{ fontSize: 12, color: "#71717A" }}>
-            {pack ? `${pack.name} · ${pack.mc_version}` : "All of Create Aeronautics · 1.21.1"}
+            {pack ? `${pack.name} · ${pack.mc_version}` : "Сборка не выбрана"}
           </span>
         </div>
 
         <div className="page-header-right">
-          <div className="search-box" style={{ width: 220 }}>
+          <div className="mods-state-seg" role="group" aria-label="Состояние модов">
+            {(
+              [
+                ["all", "Все"],
+                ["on", "Включённые"],
+                ["off", "Выключенные"],
+              ] as Array<[StateFilter, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                data-active={stateFilter === key}
+                className={`mods-state-chip${stateFilter === key ? " active" : ""}`}
+                onClick={() => setStateFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className={`search-box${search ? " has-clear" : ""}`} style={{ width: 220 }}>
             <IconSearch size={14} />
             <input
               id="mods-search-input"
@@ -252,7 +303,25 @@ export function ModsScreen(): React.ReactElement {
               placeholder="Поиск модов..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearch("");
+                }
+              }}
             />
+            {search ? (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Очистить поиск"
+                title="Очистить (Esc)"
+                onClick={() => setSearch("")}
+              >
+                <IconX size={12} />
+              </button>
+            ) : null}
           </div>
 
           <button
@@ -387,6 +456,14 @@ export function ModsScreen(): React.ReactElement {
           ))
         )}
       </div>
+
+      <FileDropOverlay
+        enabled
+        extensions={JAR_EXTS}
+        label="Отпустите .jar — мод добавится в список"
+        hint="Моды появятся во вкладке «Установленные»"
+        onFiles={addJarFiles}
+      />
     </section>
   );
 }

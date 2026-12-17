@@ -36,6 +36,14 @@ function listen() {
     },
     { passive: true },
   )
+  // Курсор вышел за окно / вкладка потеряла фокус — голова плавно
+  // возвращается в центр (pointer=null → ty=facing, tp=0).
+  document.addEventListener('mouseleave', () => {
+    pointer = null
+  })
+  window.addEventListener('blur', () => {
+    pointer = null
+  })
 }
 
 const clamp = (v: number, a: number) => Math.max(-a, Math.min(a, v))
