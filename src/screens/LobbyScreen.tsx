@@ -15,7 +15,7 @@ import {
 import { ScreenshotsModal } from "../components/ScreenshotsModal";
 import { SkinStage } from "../components/SkinStage";
 import { fmtPlaytime, fmtShortDate } from "../lib/api";
-import { heroParallaxMouseMove, spotlightMouseMove } from "../lib/motion";
+import { heroParallaxMouseMove } from "../lib/motion";
 import {
   getSelectedPackFromState,
   HOME_POSE_LABELS,
@@ -351,7 +351,7 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
       className={`home-grid${cascadeEnter ? " cascade-enter" : ""}`}
     >
       {/* Row 1: Full-Width Hero Active Modpack Card */}
-      <div className="hero-card spotlight" onMouseMove={heroParallaxMouseMove}>
+      <div className="hero-card" onMouseMove={heroParallaxMouseMove}>
         <div className="hero-card-content">
           <div className="hero-eyebrow">
             {pack ? "СЕГОДНЯ ИГРАЕМ" : "STELLARIA"}
@@ -581,8 +581,7 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
       <div className="home-bottom">
         <div
           id="lobby-news-card"
-          className="surface-card spotlight stagger-rise"
-          onMouseMove={spotlightMouseMove}
+          className="surface-card stagger-rise"
         >
           <div className="card-head">
             <div className="card-title-group">
@@ -715,7 +714,7 @@ export function LobbyScreen({ introDone = true }: { introDone?: boolean } = {}):
           ) : null}
         </div>
 
-        <div className="surface-card spotlight stagger-rise" onMouseMove={spotlightMouseMove}>
+        <div className="surface-card stagger-rise">
           <div className="card-head">
             <h2 className="card-title">Персонаж</h2>
           </div>
