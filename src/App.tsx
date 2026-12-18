@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { AppShell } from "./components/AppShell";
 import { CosmicPixelField } from "./components/CosmicPixelField";
 import { PxSprite } from "./components/PxIcon";
+import { Snowfall } from "./components/Snowfall";
 import { SplashScreen } from "./components/SplashScreen";
 import { Toast } from "./components/Toast";
+import { resolveWinterActive } from "./lib/winter";
 import { ConsoleModal } from "./modals/ConsoleModal";
 import { NewsModal } from "./modals/NewsModal";
 import { AuthScreen } from "./screens/AuthScreen";
@@ -30,6 +32,16 @@ export default function App(): React.ReactElement {
   const authenticated = useLauncherStore((s) => s.authenticated);
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const handleSseEvent = useLauncherStore((s) => s.handleSseEvent);
+  const winterThemeMode = useLauncherStore((s) => s.winterThemeMode);
+  const snowfallEnabled = useLauncherStore((s) => s.snowfallEnabled);
+
+  const winterActive = resolveWinterActive(winterThemeMode);
+
+  // Зимняя тема — класс на <html>; выключен → мгновенный откат к стандарту.
+  useEffect(() => {
+    document.documentElement.classList.toggle("theme-winter", winterActive);
+    return () => document.documentElement.classList.remove("theme-winter");
+  }, [winterActive]);
 
   const [introDone, setIntroDone] = useState<boolean>(() => shouldSkipIntro());
   const autoOpenedAuthRef = useRef(false);
@@ -110,6 +122,11 @@ export default function App(): React.ReactElement {
     <>
       <PxSprite />
       <CosmicPixelField />
+      {winterActive && snowfallEnabled ? <Snowfall /> : null}
+      {/* Снег на splash-экране: поверх полноэкранного оверлея */}
+      {!introDone && winterActive && snowfallEnabled ? (
+        <Snowfall variant="splash" />
+      ) : null}
       {!introDone ? <SplashScreen onDone={() => setIntroDone(true)} /> : null}
       <AppShell introDone={introDone}>
         <LobbyScreen introDone={introDone} />

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { IconCpu, IconFolder, IconGlobe, IconSliders } from "../components/Icons";
+import { resolveWinterActive } from "../lib/winter";
 import { useLauncherStore } from "../state/useLauncherStore";
 
 type SettingsCategory = "game" | "java" | "network" | "system";
@@ -22,6 +23,12 @@ export function SettingsScreen(): React.ReactElement | null {
   const openDataDir = useLauncherStore((s) => s.openDataDir);
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
   const showToast = useLauncherStore((s) => s.showToast);
+  const winterThemeMode = useLauncherStore((s) => s.winterThemeMode);
+  const snowfallEnabled = useLauncherStore((s) => s.snowfallEnabled);
+  const toggleWinterTheme = useLauncherStore((s) => s.toggleWinterTheme);
+  const setSnowfallEnabled = useLauncherStore((s) => s.setSnowfallEnabled);
+
+  const winterActive = resolveWinterActive(winterThemeMode);
 
   const [category, setCategory] = useState<SettingsCategory>("game");
   const [ramMb, setRamMb] = useState(4096);
@@ -305,7 +312,50 @@ export function SettingsScreen(): React.ReactElement | null {
             ) : null}
 
             {category === "system" ? (
-              <div className="settings-row">
+              <>
+                <div className="settings-row-inline">
+                  <div>
+                    <div className="settings-label">Зимняя тема</div>
+                    <div className="settings-hint">
+                      {winterThemeMode === "auto"
+                        ? "Включается автоматически зимой (декабрь–февраль)"
+                        : winterActive
+                          ? "Включена вручную"
+                          : "Выключена вручную"}
+                    </div>
+                  </div>
+                  <button
+                    id="set-winter-theme"
+                    type="button"
+                    role="switch"
+                    aria-checked={winterActive}
+                    aria-label="Зимняя тема"
+                    className={`ui-switch ${winterActive ? "on" : ""}`}
+                    onClick={toggleWinterTheme}
+                  />
+                </div>
+
+                {winterActive ? (
+                  <div className="settings-row-inline">
+                    <div>
+                      <div className="settings-label">Снегопад</div>
+                      <div className="settings-hint">
+                        Мягкий фоновый снег · можно отключить для экономии ресурсов
+                      </div>
+                    </div>
+                    <button
+                      id="set-snowfall"
+                      type="button"
+                      role="switch"
+                      aria-checked={snowfallEnabled}
+                      aria-label="Снегопад"
+                      className={`ui-switch ${snowfallEnabled ? "on" : ""}`}
+                      onClick={() => setSnowfallEnabled(!snowfallEnabled)}
+                    />
+                  </div>
+                ) : null}
+
+                <div className="settings-row">
                 <div className="settings-label">Папка данных лаунчера</div>
                 <div className="settings-hint">
                   Расположение сборок, профилей и кеша Java
@@ -329,7 +379,8 @@ export function SettingsScreen(): React.ReactElement | null {
                     Открыть папку
                   </button>
                 </div>
-              </div>
+                </div>
+              </>
             ) : null}
           </div>
 

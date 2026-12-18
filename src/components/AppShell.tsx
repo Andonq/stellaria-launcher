@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { SPRING_SOFT } from "../lib/motion";
+import { resolveWinterActive } from "../lib/winter";
 import {
   getSelectedPackFromState,
   useLauncherStore,
@@ -36,6 +37,9 @@ export function AppShell({ children, introDone = false }: AppShellProps): React.
   const snapshot = useLauncherStore((s) => s.snapshot);
   const rooms = useLauncherStore((s) => s.rooms);
   const skinSeen = useLauncherStore((s) => s.skinSeen);
+  const winterThemeMode = useLauncherStore((s) => s.winterThemeMode);
+  const snowfallEnabled = useLauncherStore((s) => s.snowfallEnabled);
+  const setSnowfallEnabled = useLauncherStore((s) => s.setSnowfallEnabled);
 
   const setActiveView = useLauncherStore((s) => s.setActiveView);
   const closeAllViews = useLauncherStore((s) => s.closeAllViews);
@@ -158,6 +162,35 @@ export function AppShell({ children, introDone = false }: AppShellProps): React.
         </div>
 
         <div className="topbar-right">
+          {resolveWinterActive(winterThemeMode) ? (
+            <button
+              id="winter-snowfall-btn"
+              type="button"
+              className={`topbar-icon-btn ${snowfallEnabled ? "" : "winter-snow-off"}`}
+              title={
+                snowfallEnabled
+                  ? "Зимняя тема · отключить снегопад"
+                  : "Зимняя тема · включить снегопад"
+              }
+              aria-label="Снегопад"
+              onClick={() => setSnowfallEnabled(!snowfallEnabled)}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9" />
+                <path d="M12 3l-1.8 2.2M12 3l1.8 2.2M12 21l-1.8-2.2M12 21l1.8-2.2M4.2 7.5l2.8.3M4.2 7.5l.5 2.7M19.8 16.5l-2.8-.3M19.8 16.5l-.5-2.7M19.8 7.5l-2.8.3M19.8 7.5l-.5 2.7M4.2 16.5l2.8-.3M4.2 16.5l.5-2.7" />
+              </svg>
+            </button>
+          ) : null}
+
           <span className="topbar-status" title="Целостность файлов проверена">
             <IconCheck size={13} />
             <span>Файлы проверены</span>

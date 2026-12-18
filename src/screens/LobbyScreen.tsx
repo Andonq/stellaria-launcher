@@ -67,7 +67,12 @@ const FALLBACK_NEWS: DisplayNewsItem[] = [
  */
 function HeroLogoArtwork(): React.ReactElement {
   return (
-    <svg viewBox="0 0 520 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <svg
+      viewBox="0 0 520 220"
+      preserveAspectRatio="xMidYMid slice"
+      className="hero-stars-art"
+      aria-hidden="true"
+    >
       <defs>
         <linearGradient id="ha-sky" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#151210" />

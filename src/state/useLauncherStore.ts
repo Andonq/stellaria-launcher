@@ -1,5 +1,13 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
+import {
+  readSnowfallEnabled,
+  readWinterThemeMode,
+  resolveWinterActive,
+  writeSnowfallEnabled,
+  writeWinterThemeMode,
+  type WinterThemeMode,
+} from "../lib/winter";
 import type {
   ActiveView,
   AuthMode,
@@ -98,6 +106,10 @@ interface LauncherStoreState {
   serverStatusText: string;
   skinSeen: boolean;
 
+  /** Зимняя тема: auto (включается сама дек-фев) / on / off + снегопад. */
+  winterThemeMode: WinterThemeMode;
+  snowfallEnabled: boolean;
+
   showToast: (msg: string, tone?: ToastTone) => void;
   cancelLaunch: () => void;
   setActiveView: (view: ActiveView, tileId?: string) => void;
@@ -167,6 +179,9 @@ interface LauncherStoreState {
   openInstancesDir: () => Promise<void>;
 
   markSkinSeen: () => void;
+  setWinterThemeMode: (mode: WinterThemeMode) => void;
+  toggleWinterTheme: () => void;
+  setSnowfallEnabled: (on: boolean) => void;
   handleSseEvent: (ev: LauncherSseEvent) => void;
 }
 
@@ -262,6 +277,8 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
   systemInfo: null,
   serverStatusText: "Гость · Steve",
   skinSeen: readSkinSeen(),
+  winterThemeMode: readWinterThemeMode(),
+  snowfallEnabled: readSnowfallEnabled(),
 
   showToast: (msg, tone = "info") => {
     const id = ++toastSeq;
@@ -365,6 +382,24 @@ export const useLauncherStore = create<LauncherStoreState>((set, get) => ({
       localStorage.setItem("stellaria_skin_seen", "1");
     } catch {}
     set({ skinSeen: true });
+  },
+
+  setWinterThemeMode: (mode) => {
+    writeWinterThemeMode(mode);
+    set({ winterThemeMode: mode });
+  },
+
+  toggleWinterTheme: () => {
+    const next: WinterThemeMode = resolveWinterActive(get().winterThemeMode)
+      ? "off"
+      : "on";
+    writeWinterThemeMode(next);
+    set({ winterThemeMode: next });
+  },
+
+  setSnowfallEnabled: (on) => {
+    writeSnowfallEnabled(on);
+    set({ snowfallEnabled: on });
   },
 
   loadElyTextures: async (username) => {

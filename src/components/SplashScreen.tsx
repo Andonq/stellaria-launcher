@@ -189,6 +189,9 @@ export function SplashScreen({ onDone }: { onDone: () => void }): React.ReactEle
                 <button type="button" className="btn-primary" onClick={() => void runCheck()}>
                   Повторить
                 </button>
+                <button type="button" className="btn-secondary" onClick={finish}>
+                  Продолжить без обновления
+                </button>
               </div>
             </>
           ) : null}
