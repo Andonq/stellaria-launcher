@@ -1942,6 +1942,7 @@ async fn sync_only(
     }
     rt.set_busy(true);
     rt.reset_progress();
+    let pack_id_log = pack_id.clone();
     let cfg = rt.cfg_snapshot();
     let rt_progress = rt.clone();
     // Полная подготовка сборки: файлы modpack'а + Java + authlib + LAN-мод
@@ -1975,6 +1976,9 @@ async fn sync_only(
             })))
         }
         Err(e) => {
+            // Полная ошибка — в launcher.log: тост показывает только текст,
+            // без строки в логе диагностику сбоя синхронизации не повторить.
+            tracing::error!("sync failed for {pack_id_log}: {e}");
             rt.push_error(&format!("Ошибка установки: {e}"));
             Err(HttpError::from(e))
         }

@@ -446,7 +446,12 @@ pub fn forge_get_installed_version(minecraft_version: &str, loader_version: &str
 
 /// Main-Class из `META-INF/MANIFEST.MF` jar (зеркало `_helper.get_jar_mainclass`).
 fn get_jar_mainclass(path: &Path) -> Result<String> {
-    let file = fs::File::open(path)?;
+    let file = fs::File::open(path).map_err(|e| {
+        Error::msg(format!(
+            "не удалось открыть jar процессора Forge {}: {e}",
+            path.display()
+        ))
+    })?;
     let mut archive = zip::ZipArchive::new(file)?;
     let mut manifest = Vec::new();
     if let Ok(mut entry) = archive.by_name("META-INF/MANIFEST.MF") {
@@ -651,7 +656,13 @@ pub fn forge_install(
     let install_profile: Value = serde_json::from_slice(&profile_raw)?;
     if let Some(libs) = install_profile.get("libraries").and_then(|v| v.as_array()) {
         for lib in libs {
-            install_single_library(&mc_dir.join("libraries"), mc_version, lib)?;
+            // База для `install_single_library` — корень инстанса: функция сама
+            // добавляет `libraries/` (`libraries_dir(base)`). Передававшийся
+            // ранее `mc_dir.join("libraries")` складывал библиотеки инсталлятора
+            // в `libraries/libraries/...`, из-за чего процессоры Forge позже
+            // открывали jar по maven-пути без родительских каталогов и падали
+            // с os error 3 («не удается найти указанный путь»).
+            install_single_library(mc_dir, mc_version, lib)?;
         }
     }
 

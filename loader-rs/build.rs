@@ -21,12 +21,12 @@ fn main() {
         res.set_icon("../launcher-rs/assets/icon.ico");
         res.set("CompanyName", "Stellaria");
         res.set("FileDescription", "Stellaria Loader");
-        res.set("FileVersion", "1.3.1.0");
+        res.set("FileVersion", "1.3.2.0");
         res.set("InternalName", "StellariaLoader");
         res.set("LegalCopyright", "MIT License");
         res.set("OriginalFilename", "StellariaLoader.exe");
         res.set("ProductName", "Stellaria Loader");
-        res.set("ProductVersion", "1.3.1.0");
+        res.set("ProductVersion", "1.3.2.0");
         if let Err(e) = res.compile() {
             println!("cargo:warning=winres: {e}");
         }
