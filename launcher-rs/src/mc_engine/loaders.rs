@@ -471,17 +471,18 @@ fn get_jar_mainclass(path: &Path) -> Result<String> {
     )))
 }
 
-/// Извлечь запись zip в файл; пропуск при отсутствии записи (зеркало
-/// `_helper.extract_file_from_zip`; в Rust `by_name` возвращает `Result`,
-/// поэтому `KeyError` обрабатывается явно).
+/// Извлечь запись zip в файл (зеркало `_helper.extract_file_from_zip`).
+///
+/// Возвращает `false`, если записи в архиве нет (в Python — `KeyError`):
+/// вызывающий код сам решает, ошибка это или штатный пропуск.
 fn extract_from_zip(
     archive: &mut zip::ZipArchive<fs::File>,
     zip_path: &str,
     dest: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     let mut entry = match archive.by_name(zip_path) {
         Ok(e) => e,
-        Err(zip::result::ZipError::FileNotFound) => return Ok(()),
+        Err(zip::result::ZipError::FileNotFound) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
     if let Some(parent) = dest.parent() {
@@ -489,7 +490,37 @@ fn extract_from_zip(
     }
     let mut out = fs::File::create(dest)?;
     std::io::copy(&mut entry, &mut out)?;
-    Ok(())
+    Ok(true)
+}
+
+/// Прочитать запись zip целиком; `None`, если записи нет.
+fn read_zip_entry(
+    archive: &mut zip::ZipArchive<fs::File>,
+    zip_path: &str,
+) -> Result<Option<Vec<u8>>> {
+    let mut entry = match archive.by_name(zip_path) {
+        Ok(e) => e,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut buf = Vec::new();
+    entry.read_to_end(&mut buf)?;
+    Ok(Some(buf))
+}
+
+/// Относительный путь только из обычных компонентов (без `..`, корня и
+/// буквы диска) — для путей, пришедших из инсталлятора (`data`, `maven/`).
+fn safe_relative_path(raw: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in Path::new(raw.trim_start_matches(['/', '\\'])).components() {
+        match comp {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 /// `maven_name_to_path` в loaders: alias к `install::maven_name_to_path`.
@@ -497,59 +528,128 @@ fn lib_path(libraries: &Path, name: &str) -> Option<PathBuf> {
     maven_name_to_path(libraries, name)
 }
 
-/// Запустить процессоры `install_profile.json` (зеркало `Forge._forge_processors`).
+/// Записать переменную подстановки, перекрывая прежнее значение того же
+/// ключа (семантика `dict` из Python: последнее присваивание побеждает).
+fn set_argument_var(vars: &mut Vec<(String, String)>, key: &str, value: String) {
+    let key = format!("{{{key}}}");
+    match vars.iter_mut().find(|(k, _)| *k == key) {
+        Some(entry) => entry.1 = value,
+        None => vars.push((key, value)),
+    }
+}
+
+/// Разрешить значение секции `data` из `install_profile.json` так же, как
+/// официальный инсталлятор Forge (`PostProcessors.process`):
+/// - `[group:artifact:version]` — путь библиотеки в `libraries/`;
+/// - `'текст'` — литерал без кавычек;
+/// - `/путь/в/инсталляторе` — файл, который нужно ИЗВЛЕЧЬ из jar инсталлятора
+///   во временный каталог; процессору передаётся путь к извлечённому файлу.
 ///
-/// Отличия от Python: подстановка `{SIDE}` и переменных одним проходом
-/// (результат эквивалентен); `data` — `serde_json::Value`.
-fn forge_run_processors(
+/// Третий случай — это `BINPATCH = /data/client.lzma`. Раньше значение
+/// уходило процессору как есть, и binarypatcher искал `\data\client.lzma`
+/// в корне диска («Loading patches file: \data\client.lzma»).
+fn resolve_forge_data_value(
+    raw: &str,
+    libs_root: &Path,
+    tempdir: &Path,
+    archive: &mut zip::ZipArchive<fs::File>,
+) -> Result<String> {
+    if raw.len() >= 2 && raw.starts_with('[') && raw.ends_with(']') {
+        return Ok(lib_path(libs_root, &raw[1..raw.len() - 1])
+            .map(|p| path_str(&p))
+            .unwrap_or_else(|| raw.to_string()));
+    }
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        return Ok(raw[1..raw.len() - 1].to_string());
+    }
+    if raw.starts_with('/') {
+        let rel = safe_relative_path(raw).ok_or_else(|| {
+            Error::msg(format!("недопустимый путь в install_profile.json Forge: {raw}"))
+        })?;
+        let dest = tempdir.join(&rel);
+        if !extract_from_zip(archive, raw.trim_start_matches('/'), &dest)? {
+            return Err(Error::msg(format!(
+                "файл {raw} не найден в инсталляторе Forge"
+            )));
+        }
+        return Ok(path_str(&dest));
+    }
+    Ok(raw.to_string())
+}
+
+/// Переменные подстановки для аргументов процессоров (сторона client).
+fn forge_argument_vars(
     data: &Value,
     minecraft_directory: &Path,
     tempdir: &Path,
-    lzma_path: &Path,
+    root_path: &Path,
     installer_path: &Path,
-    java: &Path,
-    progress: &Option<LoaderProgress>,
-) -> Result<()> {
-    let empty = Value::Object(serde_json::Map::new());
-    let data_map = data.get("data").unwrap_or(&empty);
-    let processors = data
-        .get("processors")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    archive: &mut zip::ZipArchive<fs::File>,
+) -> Result<Vec<(String, String)>> {
+    let libs_root = minecraft_directory.join("libraries");
+    let mut vars: Vec<(String, String)> = Vec::new();
 
-    // argument_vars (порядок вставки = порядок в JSON, как dict в Python 3.7+).
-    let mut argument_vars: Vec<(String, String)> = Vec::new();
+    if let Some(map) = data.get("data").and_then(|v| v.as_object()) {
+        for (key, value) in map {
+            let Some(client) = value.get("client").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let resolved = resolve_forge_data_value(client, &libs_root, tempdir, archive)?;
+            set_argument_var(&mut vars, key, resolved);
+        }
+    }
+
+    // Встроенные переменные задаются после `data` и перекрывают одноимённые.
     let mc_id = data.get("minecraft").and_then(|v| v.as_str()).unwrap_or("");
-    argument_vars.push((
-        "{MINECRAFT_JAR}".into(),
+    set_argument_var(
+        &mut vars,
+        "MINECRAFT_JAR",
         path_str(
             &minecraft_directory
                 .join("versions")
                 .join(mc_id)
                 .join(format!("{mc_id}.jar")),
         ),
-    ));
-    if let Some(map) = data_map.as_object() {
-        for (key, value) in map {
-            let client = value.get("client").and_then(|v| v.as_str()).unwrap_or("");
-            let resolved = if client.starts_with('[') && client.ends_with(']') {
-                lib_path(&minecraft_directory.join("libraries"), &client[1..client.len() - 1])
-                    .map(|p| path_str(&p))
-                    .unwrap_or_else(|| client.to_string())
-            } else {
-                client.to_string()
-            };
-            argument_vars.push((format!("{{{key}}}"), resolved));
-        }
-    }
+    );
+    set_argument_var(&mut vars, "MINECRAFT_VERSION", mc_id.to_string());
+    set_argument_var(&mut vars, "LIBRARY_DIR", path_str(&libs_root));
+    set_argument_var(&mut vars, "INSTALLER", path_str(installer_path));
+    set_argument_var(&mut vars, "ROOT", path_str(root_path));
+    set_argument_var(&mut vars, "SIDE", "client".into());
+    Ok(vars)
+}
+
+/// Запустить процессоры `install_profile.json` (зеркало `Forge._forge_processors`).
+///
+/// Отличия от Python: подстановка `{SIDE}` и переменных одним проходом
+/// (результат эквивалентен); `data` — `serde_json::Value`; файлы из секции
+/// `data` извлекаются из инсталлятора по общему правилу
+/// ([`resolve_forge_data_value`]), а не только `data/client.lzma`.
+fn forge_run_processors(
+    data: &Value,
+    minecraft_directory: &Path,
+    tempdir: &Path,
+    archive: &mut zip::ZipArchive<fs::File>,
+    installer_path: &Path,
+    java: &Path,
+    progress: &Option<LoaderProgress>,
+) -> Result<()> {
+    let processors = data
+        .get("processors")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
 
     let root_path = tempdir.join("root");
     fs::create_dir_all(&root_path)?;
-    argument_vars.push(("{INSTALLER}".into(), path_str(installer_path)));
-    argument_vars.push(("{BINPATCH}".into(), path_str(lzma_path)));
-    argument_vars.push(("{ROOT}".into(), path_str(&root_path)));
-    argument_vars.push(("{SIDE}".into(), "client".into()));
+    let argument_vars = forge_argument_vars(
+        data,
+        minecraft_directory,
+        tempdir,
+        &root_path,
+        installer_path,
+        archive,
+    )?;
 
     let sep = classpath_separator();
     let libs_root = minecraft_directory.join("libraries");
@@ -562,7 +662,7 @@ fn forge_run_processors(
     };
 
     report(progress, "Настраиваю загрузчик...", 0);
-    for (count, processor) in processors.iter().enumerate() {
+    for processor in &processors {
         // Пропуск server-only процессоров (зеркало `"client" not in sides`).
         let sides_ok = processor
             .get("sides")
@@ -574,7 +674,6 @@ fn forge_run_processors(
         }
 
         let jar_name = processor.get("jar").and_then(|v| v.as_str()).unwrap_or("");
-        let _ = count;
         report(progress, "Настраиваю загрузчик...", 0);
 
         // Classpath: classpath-библиотеки + сам jar.
@@ -632,31 +731,98 @@ fn forge_run_processors(
     Ok(())
 }
 
-/// Зеркало `Forge.install`.
+/// Распаковать встроенный в инсталлятор maven-репозиторий (`maven/**`) в
+/// `libraries/`. Оттуда берутся артефакты Forge без URL для скачивания
+/// (обобщение точечных `extract_file_from_zip(zf, "maven/...")` из Python).
+fn extract_installer_maven(
+    archive: &mut zip::ZipArchive<fs::File>,
+    libs_root: &Path,
+) -> Result<()> {
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(rel) = entry
+            .name()
+            .strip_prefix("maven/")
+            .and_then(safe_relative_path)
+        else {
+            continue;
+        };
+        let dest = libs_root.join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out = fs::File::create(&dest)?;
+        std::io::copy(&mut entry, &mut out)?;
+    }
+    Ok(())
+}
+
+/// Зеркало `Forge.install`. Возвращает id установленного профиля версии
+/// (поле `id` из `version.json` инсталлятора, например `1.20.1-forge-47.4.5`).
 pub fn forge_install(
     mc_version: &str,
     mc_dir: &Path,
     java: &Path,
     loader_version: &str,
     progress: &Option<LoaderProgress>,
-) -> Result<()> {
+) -> Result<String> {
+    let forge_version = format!("{mc_version}-{loader_version}");
     let url = forge_get_installer_url(mc_version, loader_version);
     report(progress, "Скачиваю загрузчик...", 0);
     let temp = tempfile::tempdir().map_err(Error::Io)?;
     let installer_path = temp.path().join("forge-installer.jar");
     download_file(&url, &installer_path, None)?;
 
-    // Установка библиотек из `_install_profile.json`.
     report(progress, "Устанавливаю библиотеки загрузчика...", 0);
     let mut archive = zip::ZipArchive::new(fs::File::open(&installer_path)?)?;
-    let mut profile_raw = Vec::new();
-    if let Ok(mut entry) = archive.by_name("install_profile.json") {
-        entry.read_to_end(&mut profile_raw)?;
-    }
-    if profile_raw.is_empty() {
-        return Err(Error::msg("install_profile.json отсутствует в инсталляторе Forge"));
-    }
+    let profile_raw = read_zip_entry(&mut archive, "install_profile.json")?
+        .filter(|raw| !raw.is_empty())
+        .ok_or_else(|| Error::msg("install_profile.json отсутствует в инсталляторе Forge"))?;
     let install_profile: Value = serde_json::from_slice(&profile_raw)?;
+
+    // Профиль версии: `version.json` из инсталлятора, у старых инсталляторов
+    // (<= 1.12.2) — секция `versionInfo` в `install_profile.json`.
+    let version_raw = match read_zip_entry(&mut archive, "version.json")? {
+        Some(raw) => raw,
+        None => {
+            let info = install_profile.get("versionInfo").ok_or_else(|| {
+                Error::msg("в инсталляторе Forge нет ни version.json, ни versionInfo")
+            })?;
+            serde_json::to_vec_pretty(info)?
+        }
+    };
+    let version_json: Value = serde_json::from_slice(&version_raw)?;
+    let version_id = version_json
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| forge_get_installed_version(mc_version, loader_version));
+    if safe_relative_path(&version_id).map(|p| p.components().count()) != Some(1) {
+        return Err(Error::msg(format!(
+            "недопустимый id версии в инсталляторе Forge: {version_id}"
+        )));
+    }
+
+    // Артефакты, встроенные в инсталлятор, — до скачивания библиотек:
+    // совпавшие по sha1 файлы повторно не качаются.
+    let libs_root = mc_dir.join("libraries");
+    extract_installer_maven(&mut archive, &libs_root)?;
+    // Старые инсталляторы: universal-jar лежит в корне архива.
+    extract_from_zip(
+        &mut archive,
+        &format!("forge-{forge_version}-universal.jar"),
+        &libs_root
+            .join("net")
+            .join("minecraftforge")
+            .join("forge")
+            .join(&forge_version)
+            .join(format!("forge-{forge_version}.jar")),
+    )?;
+
+    // Библиотеки из `install_profile.json` (jar-ы процессоров и их classpath).
     if let Some(libs) = install_profile.get("libraries").and_then(|v| v.as_array()) {
         for lib in libs {
             // База для `install_single_library` — корень инстанса: функция сама
@@ -669,33 +835,26 @@ pub fn forge_install(
         }
     }
 
-    // binpatch.lzma -> tempdir/binpatch.jar.
-    let lzma_path = temp.path().join("binpatch.jar");
-    extract_from_zip(&mut archive, "binpatch.lzma", &lzma_path)?;
-
-    // install_profile.json в tempdir + запуск процессоров.
-    fs::write(temp.path().join("install_profile.json"), &profile_raw)?;
+    // Процессоры: файлы из секции `data` (в т.ч. `data/client.lzma` для
+    // binarypatcher) извлекаются из инсталлятора в tempdir по мере разбора.
     forge_run_processors(
         &install_profile,
         mc_dir,
         temp.path(),
-        &lzma_path,
+        &mut archive,
         &installer_path,
         java,
         progress,
     )?;
 
-    // binpatch.jar -> libraries/net/minecraft/forge/<mc>-<loader>/binpatch.jar.
-    let forge_version = format!("{mc_version}-{loader_version}");
-    let binpatch_dir = mc_dir
-        .join("libraries")
-        .join("net")
-        .join("minecraftforge")
-        .join("forge")
-        .join(&forge_version);
-    fs::create_dir_all(&binpatch_dir)?;
-    fs::copy(&lzma_path, binpatch_dir.join("binpatch.jar"))?;
-    Ok(())
+    // Профиль версии пишется ПОСЛЕДНИМ: `versions/<id>/<id>.json` — признак
+    // «загрузчик установлен» для fast-path (`find_installed_loader_version`).
+    // Если записать его до процессоров и они упадут, следующий запуск
+    // пропустит установку и игра стартует без пропатченного клиента.
+    let version_dir = mc_dir.join("versions").join(&version_id);
+    fs::create_dir_all(&version_dir)?;
+    fs::write(version_dir.join(format!("{version_id}.json")), &version_raw)?;
+    Ok(version_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -989,33 +1148,48 @@ pub fn install_mod_loader(
     };
 
     validate_loader(mod_loader_type, minecraft_version, &loader_version)?;
-    match mod_loader_type {
-        "fabric" => fq_install(
-            &FABRIC_SPEC,
+    // Forge сам сообщает id записанного профиля (из `version.json`
+    // инсталлятора); остальные загрузчики пишут профиль с предсказуемым именем.
+    let forge_id = match mod_loader_type {
+        "fabric" => {
+            fq_install(
+                &FABRIC_SPEC,
+                minecraft_version,
+                minecraft_directory,
+                java,
+                &loader_version,
+                progress,
+            )?;
+            None
+        }
+        "quilt" => {
+            fq_install(
+                &QUILT_SPEC,
+                minecraft_version,
+                minecraft_directory,
+                java,
+                &loader_version,
+                progress,
+            )?;
+            None
+        }
+        "forge" => Some(forge_install(
             minecraft_version,
             minecraft_directory,
             java,
             &loader_version,
             progress,
-        ),
-        "quilt" => fq_install(
-            &QUILT_SPEC,
-            minecraft_version,
-            minecraft_directory,
-            java,
-            &loader_version,
-            progress,
-        ),
-        "forge" => forge_install(minecraft_version, minecraft_directory, java, &loader_version, progress),
-        "neoforge" => neoforge_install(minecraft_version, minecraft_directory, java, &loader_version, progress),
+        )?),
+        "neoforge" => {
+            neoforge_install(minecraft_version, minecraft_directory, java, &loader_version, progress)?;
+            None
+        }
         _ => unreachable!("валидировано в validate_loader"),
-    }?;
+    };
 
-    Ok(get_installed_version(
-        mod_loader_type,
-        minecraft_version,
-        &loader_version,
-    ))
+    Ok(forge_id.unwrap_or_else(|| {
+        get_installed_version(mod_loader_type, minecraft_version, &loader_version)
+    }))
 }
 
 /// Установить Fabric (зеркало `Fabric().install`).
@@ -1078,3 +1252,132 @@ pub fn quilt_get_loader_versions(_minecraft_version: &str, stable_only: bool) ->
     fq_get_loader_versions(&QUILT_SPEC, stable_only)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// Мини-инсталлятор: zip с `data/client.lzma` внутри.
+    fn fake_installer(dir: &Path) -> PathBuf {
+        let path = dir.join("installer.jar");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("data/client.lzma", opts).unwrap();
+        writer.write_all(b"patches").unwrap();
+        writer.finish().unwrap();
+        path
+    }
+
+    fn var<'a>(vars: &'a [(String, String)], key: &str) -> &'a str {
+        let hits: Vec<&(String, String)> = vars.iter().filter(|(k, _)| k == key).collect();
+        assert_eq!(hits.len(), 1, "ключ {key} должен встречаться ровно один раз");
+        &hits[0].1
+    }
+
+    /// Регрессия: `BINPATCH = /data/client.lzma` уходил в binarypatcher как
+    /// есть («Loading patches file: \data\client.lzma»), а не как путь к
+    /// файлу, извлечённому из инсталлятора.
+    #[test]
+    fn forge_data_values_are_resolved_like_official_installer() {
+        let temp = tempfile::tempdir().unwrap();
+        let installer = fake_installer(temp.path());
+        let mut archive = zip::ZipArchive::new(fs::File::open(&installer).unwrap()).unwrap();
+        let mc_dir = temp.path().join("mc");
+        let work = temp.path().join("work");
+        let profile = serde_json::json!({
+            "minecraft": "1.20.1",
+            "data": {
+                "BINPATCH": {"client": "/data/client.lzma", "server": "/data/server.lzma"},
+                "MC_SRG": {"client": "[net.minecraft:client:1.20.1-20230612.114412:srg]"},
+                "MCP_VERSION": {"client": "'20230612.114412'"},
+                "SERVER_ONLY": {"server": "/data/server.lzma"}
+            }
+        });
+
+        let vars = forge_argument_vars(
+            &profile,
+            &mc_dir,
+            &work,
+            &work.join("root"),
+            &installer,
+            &mut archive,
+        )
+        .unwrap();
+
+        let binpatch = PathBuf::from(var(&vars, "{BINPATCH}"));
+        assert_eq!(binpatch, work.join("data").join("client.lzma"));
+        assert_eq!(fs::read(&binpatch).unwrap(), b"patches");
+        assert_eq!(var(&vars, "{MCP_VERSION}"), "20230612.114412");
+        assert_eq!(
+            PathBuf::from(var(&vars, "{MC_SRG}")),
+            mc_dir
+                .join("libraries")
+                .join("net")
+                .join("minecraft")
+                .join("client")
+                .join("1.20.1-20230612.114412")
+                .join("client-1.20.1-20230612.114412-srg.jar")
+        );
+        assert_eq!(var(&vars, "{SIDE}"), "client");
+        assert_eq!(var(&vars, "{MINECRAFT_VERSION}"), "1.20.1");
+        assert!(!vars.iter().any(|(k, _)| k == "{SERVER_ONLY}"));
+    }
+
+    #[test]
+    fn forge_data_file_missing_in_installer_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let installer = fake_installer(temp.path());
+        let mut archive = zip::ZipArchive::new(fs::File::open(&installer).unwrap()).unwrap();
+        let err = resolve_forge_data_value(
+            "/data/absent.lzma",
+            &temp.path().join("libraries"),
+            &temp.path().join("work"),
+            &mut archive,
+        );
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn safe_relative_path_rejects_traversal() {
+        assert_eq!(
+            safe_relative_path("/data/client.lzma"),
+            Some(PathBuf::from("data").join("client.lzma"))
+        );
+        assert_eq!(safe_relative_path("/../evil"), None);
+        assert_eq!(safe_relative_path("data/../../evil"), None);
+        assert_eq!(safe_relative_path("/"), None);
+    }
+
+    /// Сквозная установка Forge 1.20.1-47.4.5 во временный каталог (сеть + Java).
+    ///
+    /// Запуск: задать `STELLARIA_TEST_JAVA` (java 17) и `STELLARIA_TEST_MC_JAR`
+    /// (ванильный `1.20.1.jar`), затем
+    /// `cargo test -p stellaria-launcher --lib forge_install_live -- --ignored`.
+    #[test]
+    #[ignore = "нужны сеть, Java 17 и ванильный 1.20.1.jar"]
+    fn forge_install_live() {
+        let java = std::env::var("STELLARIA_TEST_JAVA").expect("STELLARIA_TEST_JAVA");
+        let mc_jar = std::env::var("STELLARIA_TEST_MC_JAR").expect("STELLARIA_TEST_MC_JAR");
+        let temp = tempfile::tempdir().unwrap();
+        let vanilla_dir = temp.path().join("versions").join("1.20.1");
+        fs::create_dir_all(&vanilla_dir).unwrap();
+        fs::copy(&mc_jar, vanilla_dir.join("1.20.1.jar")).unwrap();
+
+        let id = forge_install("1.20.1", temp.path(), Path::new(&java), "47.4.5", &None)
+            .expect("установка Forge");
+
+        assert_eq!(id, "1.20.1-forge-47.4.5");
+        assert!(is_version_valid(temp.path(), &id));
+        let patched = temp
+            .path()
+            .join("libraries")
+            .join("net")
+            .join("minecraftforge")
+            .join("forge")
+            .join("1.20.1-47.4.5")
+            .join("forge-1.20.1-47.4.5-client.jar");
+        assert!(patched.is_file(), "нет пропатченного клиента {}", patched.display());
+    }
+}
