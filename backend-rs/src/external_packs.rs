@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Cursor, Read};
+use std::path::Path;
 
 use regex::Regex;
 use reqwest::Client;
@@ -553,46 +555,7 @@ pub async fn lookup_curseforge_pack(
     }))
 }
 
-pub fn parse_mrpack_bytes(raw_bytes: &[u8]) -> Result<ParsedPackArchive, ApiError> {
-    let cursor = Cursor::new(raw_bytes);
-    let mut zf = ZipArchive::new(cursor)
-        .map_err(|_| ApiError::bad_request("Повреждённый .mrpack архив"))?;
-
-    let index_json: Value = {
-        let mut idx_file = zf.by_name("modrinth.index.json").map_err(|_| {
-            ApiError::bad_request("В архиве не найден modrinth.index.json")
-        })?;
-        let mut text = String::new();
-        idx_file
-            .read_to_string(&mut text)
-            .map_err(|_| ApiError::bad_request("Ошибка чтения modrinth.index.json"))?;
-        serde_json::from_str(&text)
-            .map_err(|_| ApiError::bad_request("Некорректный JSON в modrinth.index.json"))?
-    };
-
-    let deps = index_json
-        .get("dependencies")
-        .and_then(|d| d.as_object())
-        .cloned()
-        .unwrap_or_default();
-    let mc_version = deps
-        .get("minecraft")
-        .and_then(|v| v.as_str())
-        .unwrap_or("1.20.1")
-        .to_string();
-
-    let (loader, loader_version) = if let Some(v) = deps.get("neoforge").and_then(|x| x.as_str()) {
-        ("neoforge".to_string(), v.to_string())
-    } else if let Some(v) = deps.get("forge").and_then(|x| x.as_str()) {
-        ("forge".to_string(), v.to_string())
-    } else if let Some(v) = deps.get("fabric-loader").and_then(|x| x.as_str()) {
-        ("fabric".to_string(), v.to_string())
-    } else if let Some(v) = deps.get("quilt-loader").and_then(|x| x.as_str()) {
-        ("fabric".to_string(), v.to_string())
-    } else {
-        ("vanilla".to_string(), String::new())
-    };
-
+fn parse_mrpack_external_files(index_json: &Value) -> Vec<ExternalFileEntry> {
     let mut external_files = Vec::new();
     let files_arr = index_json
         .get("files")
@@ -649,6 +612,50 @@ pub fn parse_mrpack_bytes(raw_bytes: &[u8]) -> Result<ParsedPackArchive, ApiErro
             size,
         });
     }
+    external_files
+}
+
+pub fn parse_mrpack_bytes(raw_bytes: &[u8]) -> Result<ParsedPackArchive, ApiError> {
+    let cursor = Cursor::new(raw_bytes);
+    let mut zf = ZipArchive::new(cursor)
+        .map_err(|_| ApiError::bad_request("Повреждённый .mrpack архив"))?;
+
+    let index_json: Value = {
+        let mut idx_file = zf.by_name("modrinth.index.json").map_err(|_| {
+            ApiError::bad_request("В архиве не найден modrinth.index.json")
+        })?;
+        let mut text = String::new();
+        idx_file
+            .read_to_string(&mut text)
+            .map_err(|_| ApiError::bad_request("Ошибка чтения modrinth.index.json"))?;
+        serde_json::from_str(&text)
+            .map_err(|_| ApiError::bad_request("Некорректный JSON в modrinth.index.json"))?
+    };
+
+    let deps = index_json
+        .get("dependencies")
+        .and_then(|d| d.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mc_version = deps
+        .get("minecraft")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.20.1")
+        .to_string();
+
+    let (loader, loader_version) = if let Some(v) = deps.get("neoforge").and_then(|x| x.as_str()) {
+        ("neoforge".to_string(), v.to_string())
+    } else if let Some(v) = deps.get("forge").and_then(|x| x.as_str()) {
+        ("forge".to_string(), v.to_string())
+    } else if let Some(v) = deps.get("fabric-loader").and_then(|x| x.as_str()) {
+        ("fabric".to_string(), v.to_string())
+    } else if let Some(v) = deps.get("quilt-loader").and_then(|x| x.as_str()) {
+        ("fabric".to_string(), v.to_string())
+    } else {
+        ("vanilla".to_string(), String::new())
+    };
+
+    let external_files = parse_mrpack_external_files(&index_json);
 
     let mut overrides = BTreeMap::new();
     for prefix in ["overrides/", "client-overrides/"] {
@@ -689,6 +696,72 @@ pub fn parse_mrpack_bytes(raw_bytes: &[u8]) -> Result<ParsedPackArchive, ApiErro
         external_files,
         overrides,
     })
+}
+
+/// Распаковывает `.mrpack` напрямую с диска в `files_dir` без загрузки архива в RAM.
+pub fn extract_mrpack_file_to_dir(
+    archive_path: &Path,
+    index_entry_name: &str,
+    wrapper_prefix: &str,
+    files_dir: &Path,
+    replace: bool,
+) -> Result<(usize, Vec<ExternalFileEntry>), ApiError> {
+    let file = File::open(archive_path)?;
+    let mut zf = ZipArchive::new(BufReader::with_capacity(65536, file))
+        .map_err(|_| ApiError::bad_request("Повреждённый .mrpack архив"))?;
+
+    let index_json: Value = {
+        let mut idx_file = zf.by_name(index_entry_name).map_err(|_| {
+            ApiError::bad_request("В архиве не найден modrinth.index.json")
+        })?;
+        let mut text = String::new();
+        idx_file
+            .read_to_string(&mut text)
+            .map_err(|_| ApiError::bad_request("Ошибка чтения modrinth.index.json"))?;
+        serde_json::from_str(&text)
+            .map_err(|_| ApiError::bad_request("Некорректный JSON в modrinth.index.json"))?
+    };
+
+    let external_files = parse_mrpack_external_files(&index_json);
+
+    if replace && files_dir.exists() {
+        let _ = std::fs::remove_dir_all(files_dir);
+    }
+    std::fs::create_dir_all(files_dir)?;
+
+    let mut extracted = 0usize;
+    for sub in ["overrides/", "client-overrides/"] {
+        let full_prefix = format!("{wrapper_prefix}{sub}");
+        for idx in 0..zf.len() {
+            let mut item = match zf.by_index(idx) {
+                Ok(f) => f,
+                Err(_) => continue,
+            };
+            if item.is_dir() {
+                continue;
+            }
+            let name = item.name().replace('\\', "/");
+            let Some(rest) = name.strip_prefix(&full_prefix) else {
+                continue;
+            };
+            let raw_rel = rest.trim_start_matches('/');
+            if raw_rel.is_empty() {
+                continue;
+            }
+            if let Ok(rel_path) = sanitize_pack_rel_path(raw_rel) {
+                let target = files_dir.join(&rel_path);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let out_file = File::create(&target)?;
+                let mut writer = BufWriter::with_capacity(65536, out_file);
+                std::io::copy(&mut item, &mut writer)?;
+                extracted += 1;
+            }
+        }
+    }
+
+    Ok((extracted, external_files))
 }
 
 fn target_subdir_for_cf_class(class_id: Option<u64>) -> &'static str {
@@ -962,6 +1035,86 @@ pub async fn parse_curseforge_zip_bytes(
         external_files,
         overrides,
     })
+}
+
+/// Читает `manifest.json` из CurseForge ZIP-архива на диске без загрузки всего файла в RAM.
+pub fn read_curseforge_manifest_from_file(
+    archive_path: &Path,
+    manifest_entry_name: &str,
+) -> Result<Value, ApiError> {
+    let file = File::open(archive_path)?;
+    let mut zf = ZipArchive::new(BufReader::with_capacity(65536, file))
+        .map_err(|_| ApiError::bad_request("Повреждённый CurseForge ZIP-архив"))?;
+    let mut mf = zf.by_name(manifest_entry_name).map_err(|_| {
+        ApiError::bad_request("В архиве CurseForge не найден manifest.json")
+    })?;
+    let mut text = String::new();
+    mf.read_to_string(&mut text)
+        .map_err(|_| ApiError::bad_request("Ошибка чтения manifest.json"))?;
+    serde_json::from_str(&text)
+        .map_err(|_| ApiError::bad_request("Некорректный JSON в manifest.json"))
+}
+
+/// Потоково распаковывает overrides из CurseForge ZIP на диске в `files_dir`.
+pub fn extract_curseforge_overrides_file_to_dir(
+    archive_path: &Path,
+    wrapper_prefix: &str,
+    manifest: &Value,
+    files_dir: &Path,
+    replace: bool,
+) -> Result<usize, ApiError> {
+    let ov_rel = {
+        let raw_ov = manifest
+            .get("overrides")
+            .and_then(|v| v.as_str())
+            .unwrap_or("overrides")
+            .trim_matches('/');
+        if raw_ov.is_empty() {
+            "overrides/".to_string()
+        } else {
+            format!("{raw_ov}/")
+        }
+    };
+    let full_prefix = format!("{wrapper_prefix}{ov_rel}");
+
+    let file = File::open(archive_path)?;
+    let mut zf = ZipArchive::new(BufReader::with_capacity(65536, file))
+        .map_err(|_| ApiError::bad_request("Повреждённый CurseForge ZIP-архив"))?;
+
+    if replace && files_dir.exists() {
+        let _ = std::fs::remove_dir_all(files_dir);
+    }
+    std::fs::create_dir_all(files_dir)?;
+
+    let mut extracted = 0usize;
+    for idx in 0..zf.len() {
+        let mut item = match zf.by_index(idx) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        if item.is_dir() {
+            continue;
+        }
+        let name = item.name().replace('\\', "/");
+        let Some(rest) = name.strip_prefix(&full_prefix) else {
+            continue;
+        };
+        let raw_rel = rest.trim_start_matches('/');
+        if raw_rel.is_empty() {
+            continue;
+        }
+        if let Ok(rel_path) = sanitize_pack_rel_path(raw_rel) {
+            let target = files_dir.join(&rel_path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let out_file = File::create(&target)?;
+            let mut writer = BufWriter::with_capacity(65536, out_file);
+            std::io::copy(&mut item, &mut writer)?;
+            extracted += 1;
+        }
+    }
+    Ok(extracted)
 }
 
 pub async fn download_bytes(

@@ -32,6 +32,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub rooms: Arc<rooms::RoomManager>,
     pub sessions: Arc<parking_lot::Mutex<std::collections::HashMap<String, yggdrasil::JoinSession>>>,
+    pub upload_sessions: Arc<parking_lot::Mutex<std::collections::HashMap<String, modpacks::UploadSession>>>,
+    pub upload_jobs: Arc<parking_lot::Mutex<std::collections::HashMap<String, modpacks::UploadJobStatus>>>,
     pub data_dir: PathBuf,
     pub textures_dir: PathBuf,
     pub modpacks_dir: PathBuf,
@@ -68,6 +70,8 @@ impl AppState {
             http,
             rooms: Arc::new(rooms::RoomManager::default()),
             sessions: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            upload_sessions: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            upload_jobs: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
             data_dir,
             textures_dir,
             modpacks_dir,
@@ -118,10 +122,9 @@ pub fn build_router(state: AppState) -> Router {
         .merge(auth::router())
         .merge(modpacks::router())
         .merge(rooms::router())
-        // 1 ГБ: upload_pack_zip читает архив целиком в RAM; 256 МБ резали
-        // большие сборки — браузер получал обрыв соединения посреди загрузки
-        // («Failed to fetch») вместо внятной HTTP-ошибки.
-        .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            u64::min(4 * 1024 * 1024 * 1024, usize::MAX as u64) as usize,
+        ))
         .layer(CorsLayer::very_permissive())
         .with_state(state)
 }

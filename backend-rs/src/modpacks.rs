@@ -1,17 +1,21 @@
-use std::collections::HashSet;
-use std::io::{Cursor, Read};
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use axum::body::Bytes;
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use regex::Regex;
 use rusqlite::params;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 use walkdir::WalkDir;
 use zip::ZipArchive;
@@ -20,11 +24,48 @@ use crate::auth::{current_user, require_admin, ApiResult};
 use crate::db::{self, ModpackRow};
 use crate::error::ApiError;
 use crate::external_packs::{
-    download_bytes, lookup_curseforge_pack, lookup_modrinth_pack, make_slug,
-    parse_curseforge_zip_bytes, parse_mrpack_bytes, sanitize_pack_rel_path,
-    ALLOWED_ROOT_PREFIXES, ExternalFileEntry,
+    download_bytes, extract_curseforge_overrides_file_to_dir, extract_mrpack_file_to_dir,
+    lookup_curseforge_pack, lookup_modrinth_pack, make_slug, parse_curseforge_zip_bytes,
+    parse_mrpack_bytes, read_curseforge_manifest_from_file, resolve_curseforge_manifest,
+    sanitize_pack_rel_path, ALLOWED_ROOT_FILES, ALLOWED_ROOT_PREFIXES, ExternalFileEntry,
 };
 use crate::AppState;
+
+const CHUNK_SIZE_BYTES: u64 = 8 * 1024 * 1024;
+const UPLOAD_TTL: Duration = Duration::from_secs(2 * 3600);
+
+#[derive(Clone, Debug)]
+pub struct UploadSession {
+    pub pack_id: String,
+    pub filename: String,
+    pub total_size: u64,
+    pub received_bytes: u64,
+    pub replace: bool,
+    pub temp_path: PathBuf,
+    pub updated_at: Instant,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UploadJobStatus {
+    pub pack_id: String,
+    pub status: String,
+    pub stage: String,
+    pub extracted_count: usize,
+    pub external_count: usize,
+    pub detail: Option<String>,
+    pub modpack: Option<Value>,
+    #[serde(skip)]
+    pub updated_at: Instant,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedLocalFile {
+    path: String,
+    size: u64,
+    mtime_secs: i64,
+    mtime_nanos: u32,
+    sha256: String,
+}
 
 const ALLOWED_LOADERS: &[&str] = &["vanilla", "fabric", "forge", "neoforge"];
 const ALLOWED_LAN_MODS: &[&str] = &["none", "e4mc", "world-host"];
@@ -76,14 +117,57 @@ fn write_external_files(
     Ok(())
 }
 
+fn local_manifest_cache_path(state: &AppState, pack_id: &str) -> PathBuf {
+    pack_root(state, pack_id).join("local_manifest_cache.json")
+}
+
+fn uploads_tmp_dir(state: &AppState) -> PathBuf {
+    state.modpacks_dir.join(".uploads")
+}
+
+fn file_mtime_parts(meta: &std::fs::Metadata) -> (i64, u32) {
+    match meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+        Some(d) => (d.as_secs() as i64, d.subsec_nanos()),
+        None => (0, 0),
+    }
+}
+
+fn sha256_file_streaming(path: &Path) -> std::io::Result<(u64, String)> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((total, hex::encode(hasher.finalize())))
+}
+
 pub fn compute_manifest(
     state: &AppState,
     pack_id: &str,
 ) -> (Vec<LocalFileEntry>, Vec<ExternalFileEntry>, u64) {
     let files_dir = pack_files_dir(state, pack_id);
+    let cache_path = local_manifest_cache_path(state, pack_id);
+    let cached_vec: Vec<CachedLocalFile> = std::fs::read_to_string(&cache_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let cache_map: HashMap<String, CachedLocalFile> = cached_vec
+        .into_iter()
+        .map(|c| (c.path.clone(), c))
+        .collect();
+
     let mut local_files = Vec::new();
+    let mut new_cache = Vec::new();
     let mut total_size = 0u64;
     let mut local_paths = HashSet::new();
+    let mut dirty = false;
 
     if files_dir.is_dir() {
         let mut collected: Vec<(String, PathBuf)> = WalkDir::new(&files_dir)
@@ -103,18 +187,58 @@ pub fn compute_manifest(
         collected.sort_by(|a, b| a.0.cmp(&b.0));
 
         for (rel, full_path) in collected {
-            let Ok(data) = std::fs::read(&full_path) else {
+            let Ok(meta) = std::fs::metadata(&full_path) else {
                 continue;
             };
-            let size = data.len() as u64;
-            let sha = hex::encode(Sha256::digest(&data));
+            let size = meta.len();
+            let (mtime_secs, mtime_nanos) = file_mtime_parts(&meta);
+            let sha = if let Some(c) = cache_map.get(&rel) {
+                if c.size == size
+                    && c.mtime_secs == mtime_secs
+                    && c.mtime_nanos == mtime_nanos
+                    && mtime_secs > 0
+                {
+                    c.sha256.clone()
+                } else {
+                    let Ok((_, digest)) = sha256_file_streaming(&full_path) else {
+                        continue;
+                    };
+                    dirty = true;
+                    digest
+                }
+            } else {
+                let Ok((_, digest)) = sha256_file_streaming(&full_path) else {
+                    continue;
+                };
+                dirty = true;
+                digest
+            };
+
             local_paths.insert(rel.clone());
             local_files.push(LocalFileEntry {
+                path: rel.clone(),
+                size,
+                sha256: sha.clone(),
+            });
+            new_cache.push(CachedLocalFile {
                 path: rel,
                 size,
+                mtime_secs,
+                mtime_nanos,
                 sha256: sha,
             });
             total_size += size;
+        }
+    }
+
+    if dirty || new_cache.len() != cache_map.len() {
+        if new_cache.is_empty() {
+            if cache_path.exists() {
+                let _ = std::fs::remove_file(&cache_path);
+            }
+        } else if let Ok(json) = serde_json::to_string(&new_cache) {
+            let _ = std::fs::create_dir_all(pack_root(state, pack_id));
+            let _ = std::fs::write(&cache_path, json);
         }
     }
 
@@ -220,159 +344,374 @@ fn bump_revision(state: &AppState, pack_id: &str) -> Result<(), ApiError> {
     })
 }
 
-fn should_strip_root_prefix(names: &[String]) -> Option<String> {
-    let mut tops: HashSet<&str> = HashSet::new();
-    let mut has_root_file = false;
-    for name in names {
-        let parts: Vec<&str> = name.split('/').filter(|x| !x.is_empty()).collect();
-        if parts.len() <= 1 {
-            has_root_file = true;
-            break;
-        }
-        tops.insert(parts[0]);
+fn normalize_zip_entry_name(raw: &str) -> String {
+    let mut s = raw.replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
     }
-    if !has_root_file && tops.len() == 1 {
-        let only = *tops.iter().next()?;
-        if !ALLOWED_ROOT_PREFIXES.contains(&only) {
-            return Some(format!("{only}/"));
-        }
-    }
-    None
+    s.trim_start_matches('/').to_string()
 }
 
-fn apply_archive_bytes(
-    state: &AppState,
-    pack_id: &str,
-    raw: &[u8],
-    replace: bool,
-) -> Result<(usize, usize), ApiError> {
-    let files_dir = pack_files_dir(state, pack_id);
-    if replace && files_dir.exists() {
-        let _ = std::fs::remove_dir_all(&files_dir);
+fn is_os_junk_entry(norm: &str) -> bool {
+    if norm.is_empty() || norm == "__MACOSX" || norm.starts_with("__MACOSX/") {
+        return true;
     }
-    std::fs::create_dir_all(&files_dir)?;
+    let fname = norm.rsplit('/').next().unwrap_or(norm);
+    matches!(fname, ".DS_Store" | "Thumbs.db" | "desktop.ini") || fname.starts_with("._")
+}
 
-    let (is_mrpack, is_curseforge, names) = {
-        let cursor = Cursor::new(raw);
-        let mut zf = ZipArchive::new(cursor)
-            .map_err(|_| ApiError::bad_request("Повреждённый ZIP-архив"))?;
-        let mut names = Vec::with_capacity(zf.len());
-        let mut mr = false;
-        let mut cf = false;
-        for i in 0..zf.len() {
-            if let Ok(entry) = zf.by_index(i) {
-                if !entry.is_dir() {
-                    let n = entry.name().replace('\\', "/");
-                    if n == "modrinth.index.json" {
-                        mr = true;
-                    } else if n == "manifest.json" {
-                        cf = true;
-                    }
-                    names.push(n);
+/// Ищет префикс обёртки (0..=4 вложенных каталогов, напр. `LOTA/.minecraft/`),
+/// дающий наибольшее число валидных Minecraft-файлов (`mods/`, `config/`, `options.txt` и т.п.).
+fn detect_best_strip_prefix(entries: &[(usize, String, String)]) -> Option<String> {
+    let mut candidates: HashSet<String> = HashSet::new();
+    candidates.insert(String::new());
+
+    for (_, _, norm) in entries {
+        let segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+        for (idx, seg) in segs.iter().enumerate().take(5) {
+            let is_root_prefix = ALLOWED_ROOT_PREFIXES.contains(seg) && idx + 1 < segs.len();
+            let is_root_file = idx + 1 == segs.len() && ALLOWED_ROOT_FILES.contains(seg);
+            if is_root_prefix || is_root_file {
+                if idx == 0 {
+                    candidates.insert(String::new());
+                } else {
+                    candidates.insert(format!("{}/", segs[..idx].join("/")));
                 }
             }
         }
-        (mr, cf, names)
-    };
+    }
 
-    if is_mrpack {
-        let parsed = parse_mrpack_bytes(raw)?;
-        for (rel, data) in &parsed.overrides {
-            let target = files_dir.join(rel);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
+    let mut best: Option<(usize, usize, String)> = None;
+    for prefix in candidates {
+        let mut count = 0usize;
+        for (_, _, norm) in entries {
+            let stripped = if prefix.is_empty() {
+                norm.as_str()
+            } else if let Some(rest) = norm.strip_prefix(&prefix) {
+                rest
+            } else {
+                continue;
+            };
+            if sanitize_pack_rel_path(stripped).is_ok() {
+                count += 1;
             }
-            std::fs::write(target, data)?;
         }
-        write_external_files(state, pack_id, &parsed.external_files)?;
-        return Ok((parsed.overrides.len(), parsed.external_files.len()));
+        if count == 0 {
+            continue;
+        }
+        let depth = prefix.matches('/').count();
+        let replace_best = match &best {
+            None => true,
+            Some((best_count, best_depth, best_pfx)) => {
+                count > *best_count
+                    || (count == *best_count && depth < *best_depth)
+                    || (count == *best_count && depth == *best_depth && prefix < *best_pfx)
+            }
+        };
+        if replace_best {
+            best = Some((count, depth, prefix));
+        }
+    }
+    best.map(|(_, _, pfx)| pfx)
+}
+
+fn build_standard_extract_plan(entries: &[(usize, String, String)]) -> Vec<(usize, String)> {
+    if let Some(prefix) = detect_best_strip_prefix(entries) {
+        let mut plan = Vec::new();
+        for (idx, _, norm) in entries {
+            let stripped = if prefix.is_empty() {
+                norm.as_str()
+            } else if let Some(rest) = norm.strip_prefix(&prefix) {
+                rest
+            } else {
+                continue;
+            };
+            if let Ok(rel) = sanitize_pack_rel_path(stripped) {
+                plan.push((*idx, rel));
+            }
+        }
+        if !plan.is_empty() {
+            return plan;
+        }
     }
 
-    if is_curseforge {
-        let cf_key = db::get_curseforge_api_key(&state.db);
-        // Run async future on tokio via helper caller? Actually `apply_archive_bytes` will be called from async fn!
-        // Handled in async caller below.
-        let _ = cf_key;
-        unreachable!("CurseForge handled by async branch");
+    // Фоллбэк для архивов «просто папка с .jar модами» (LOTA/*.jar или *.jar в корне),
+    // если внутри нет серверных/лаунчерных каталогов `libraries/` или `versions/`.
+    let has_runtime_dirs = entries.iter().any(|(_, _, norm)| {
+        norm.split('/')
+            .any(|seg| seg.eq_ignore_ascii_case("libraries") || seg.eq_ignore_ascii_case("versions"))
+    });
+    if has_runtime_dirs {
+        return Vec::new();
     }
 
-    let strip_prefix = should_strip_root_prefix(&names);
-    let cursor = Cursor::new(raw);
-    let mut zf = ZipArchive::new(cursor)
+    let jar_entries: Vec<(usize, &str)> = entries
+        .iter()
+        .filter_map(|(idx, _, norm)| {
+            if norm.to_ascii_lowercase().ends_with(".jar") {
+                Some((*idx, norm.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if jar_entries.is_empty() {
+        return Vec::new();
+    }
+
+    let root_jars: Vec<(usize, &str)> = jar_entries
+        .iter()
+        .filter(|(_, norm)| !norm.contains('/'))
+        .copied()
+        .collect();
+    if !root_jars.is_empty() {
+        return root_jars
+            .into_iter()
+            .filter_map(|(idx, norm)| {
+                sanitize_pack_rel_path(&format!("mods/{norm}"))
+                    .ok()
+                    .map(|rel| (idx, rel))
+            })
+            .collect();
+    }
+
+    let mut wrapper_dirs: HashSet<&str> = HashSet::new();
+    let mut all_depth1 = true;
+    for (_, norm) in &jar_entries {
+        let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() != 2 {
+            all_depth1 = false;
+            break;
+        }
+        wrapper_dirs.insert(parts[0]);
+    }
+    if all_depth1 && wrapper_dirs.len() == 1 {
+        return jar_entries
+            .into_iter()
+            .filter_map(|(idx, norm)| {
+                let fname = norm.rsplit('/').next().unwrap_or(norm);
+                sanitize_pack_rel_path(&format!("mods/{fname}"))
+                    .ok()
+                    .map(|rel| (idx, rel))
+            })
+            .collect();
+    }
+
+    Vec::new()
+}
+
+enum DetectedArchiveKind {
+    Mrpack {
+        index_raw_name: String,
+        wrapper_prefix: String,
+    },
+    CurseForge {
+        manifest: Value,
+        wrapper_prefix: String,
+    },
+    Standard {
+        plan: Vec<(usize, String)>,
+    },
+}
+
+fn inspect_archive_file(archive_path: &Path) -> Result<DetectedArchiveKind, ApiError> {
+    let file = File::open(archive_path)?;
+    let mut zf = ZipArchive::new(BufReader::with_capacity(65536, file))
         .map_err(|_| ApiError::bad_request("Повреждённый ZIP-архив"))?;
 
-    let mut extracted = 0usize;
+    let mut entries: Vec<(usize, String, String)> = Vec::with_capacity(zf.len());
     for i in 0..zf.len() {
-        let mut entry = match zf.by_index(i) {
-            Ok(f) => f,
-            Err(_) => continue,
-        };
-        if entry.is_dir() {
-            continue;
-        }
-        let mut norm = entry.name().replace('\\', "/");
-        if let Some(ref pfx) = strip_prefix {
-            if let Some(stripped) = norm.strip_prefix(pfx) {
-                norm = stripped.to_string();
+        if let Ok(entry) = zf.by_index(i) {
+            if entry.is_dir() {
+                continue;
+            }
+            let raw = entry.name().to_string();
+            let norm = normalize_zip_entry_name(&raw);
+            if !is_os_junk_entry(&norm) {
+                entries.push((i, raw, norm));
             }
         }
-        let Ok(rel) = sanitize_pack_rel_path(&norm) else {
-            continue;
-        };
-        let target = files_dir.join(&rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data)?;
-        std::fs::write(target, data)?;
-        extracted += 1;
     }
 
-    if extracted == 0 {
+    if let Some((_, raw_idx, norm_idx)) = entries
+        .iter()
+        .find(|(_, _, n)| n == "modrinth.index.json")
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|(_, _, n)| n.matches('/').count() == 1 && n.ends_with("/modrinth.index.json"))
+        })
+    {
+        let wrapper_prefix = norm_idx[..norm_idx.len() - "modrinth.index.json".len()].to_string();
+        return Ok(DetectedArchiveKind::Mrpack {
+            index_raw_name: raw_idx.clone(),
+            wrapper_prefix,
+        });
+    }
+
+    if let Some((_, raw_cf, norm_cf)) = entries
+        .iter()
+        .find(|(_, _, n)| n == "manifest.json")
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|(_, _, n)| n.matches('/').count() == 1 && n.ends_with("/manifest.json"))
+        })
+    {
+        drop(zf);
+        if let Ok(manifest) = read_curseforge_manifest_from_file(archive_path, raw_cf) {
+            if manifest.get("minecraft").is_some() {
+                let wrapper_prefix = norm_cf[..norm_cf.len() - "manifest.json".len()].to_string();
+                return Ok(DetectedArchiveKind::CurseForge {
+                    manifest,
+                    wrapper_prefix,
+                });
+            }
+        }
+    }
+
+    let plan = build_standard_extract_plan(&entries);
+    if plan.is_empty() {
         return Err(ApiError::bad_request(
             "В ZIP-архиве не найдено допустимых папок Minecraft (mods/, config/, resourcepacks/, shaderpacks/, options.txt и т.д.).",
         ));
     }
-    if replace {
-        write_external_files(state, pack_id, &[])?;
-    }
-    Ok((extracted, 0))
+    Ok(DetectedArchiveKind::Standard { plan })
 }
 
-async fn apply_archive_async(
+async fn apply_archive_file_async<F>(
     state: &AppState,
     pack_id: &str,
-    raw: &[u8],
+    archive_path: &Path,
     replace: bool,
-) -> Result<(usize, usize), ApiError> {
-    let is_cf = {
-        let cursor = Cursor::new(raw);
-        let mut zf = ZipArchive::new(cursor)
-            .map_err(|_| ApiError::bad_request("Повреждённый ZIP-архив"))?;
-        let has_mr = zf.by_name("modrinth.index.json").is_ok();
-        let has_cf = zf.by_name("manifest.json").is_ok();
-        !has_mr && has_cf
+    on_progress: F,
+) -> Result<(usize, usize), ApiError>
+where
+    F: Fn(String) + Send + Sync + 'static,
+{
+    let on_progress = std::sync::Arc::new(on_progress);
+    on_progress("Анализ структуры архива...".to_string());
+
+    let archive_buf = archive_path.to_path_buf();
+    let detected = tokio::task::spawn_blocking(move || inspect_archive_file(&archive_buf))
+        .await
+        .map_err(|e| ApiError::internal(format!("Ошибка анализа архива: {e}")))??;
+
+    let files_dir = pack_files_dir(state, pack_id);
+    let cache_path = local_manifest_cache_path(state, pack_id);
+
+    let (extracted, ext_count) = match detected {
+        DetectedArchiveKind::Mrpack {
+            index_raw_name,
+            wrapper_prefix,
+        } => {
+            on_progress("Распаковка .mrpack архива...".to_string());
+            let state_c = state.clone();
+            let pack_id_s = pack_id.to_string();
+            let archive_buf = archive_path.to_path_buf();
+            tokio::task::spawn_blocking(move || -> Result<(usize, usize), ApiError> {
+                let (ext_cnt, ext_files) = extract_mrpack_file_to_dir(
+                    &archive_buf,
+                    &index_raw_name,
+                    &wrapper_prefix,
+                    &files_dir,
+                    replace,
+                )?;
+                if replace && cache_path.exists() {
+                    let _ = std::fs::remove_file(&cache_path);
+                }
+                write_external_files(&state_c, &pack_id_s, &ext_files)?;
+                Ok((ext_cnt, ext_files.len()))
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("Ошибка распаковки .mrpack: {e}")))??
+        }
+        DetectedArchiveKind::CurseForge {
+            manifest,
+            wrapper_prefix,
+        } => {
+            on_progress("Получение списка модов CurseForge...".to_string());
+            let cf_key = db::get_curseforge_api_key(&state.db);
+            let ext_files = resolve_curseforge_manifest(&state.http, &manifest, &cf_key).await?;
+
+            on_progress("Распаковка overrides CurseForge...".to_string());
+            let state_c = state.clone();
+            let pack_id_s = pack_id.to_string();
+            let archive_buf = archive_path.to_path_buf();
+            tokio::task::spawn_blocking(move || -> Result<(usize, usize), ApiError> {
+                let ext_cnt = extract_curseforge_overrides_file_to_dir(
+                    &archive_buf,
+                    &wrapper_prefix,
+                    &manifest,
+                    &files_dir,
+                    replace,
+                )?;
+                if replace && cache_path.exists() {
+                    let _ = std::fs::remove_file(&cache_path);
+                }
+                write_external_files(&state_c, &pack_id_s, &ext_files)?;
+                Ok((ext_cnt, ext_files.len()))
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("Ошибка распаковки CurseForge: {e}")))??
+        }
+        DetectedArchiveKind::Standard { plan } => {
+            let total = plan.len();
+            on_progress(format!("Распаковка архива: 0 / {total} файлов..."));
+            let state_c = state.clone();
+            let pack_id_s = pack_id.to_string();
+            let archive_buf = archive_path.to_path_buf();
+            let prog_cb = on_progress.clone();
+            tokio::task::spawn_blocking(move || -> Result<(usize, usize), ApiError> {
+                if replace {
+                    if files_dir.exists() {
+                        let _ = std::fs::remove_dir_all(&files_dir);
+                    }
+                    if cache_path.exists() {
+                        let _ = std::fs::remove_file(&cache_path);
+                    }
+                    write_external_files(&state_c, &pack_id_s, &[])?;
+                }
+                std::fs::create_dir_all(&files_dir)?;
+
+                let file = File::open(&archive_buf)?;
+                let mut zf = ZipArchive::new(BufReader::with_capacity(65536, file))
+                    .map_err(|_| ApiError::bad_request("Повреждённый ZIP-архив"))?;
+
+                let mut done = 0usize;
+                for (idx, rel) in plan {
+                    let mut entry = zf
+                        .by_index(idx)
+                        .map_err(|_| ApiError::bad_request("Ошибка чтения записи ZIP"))?;
+                    let target = files_dir.join(&rel);
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let out_file = File::create(&target)?;
+                    let mut writer = BufWriter::with_capacity(65536, out_file);
+                    std::io::copy(&mut entry, &mut writer)?;
+                    done += 1;
+                    if done % 15 == 0 || done == total {
+                        prog_cb(format!("Распаковка архива: {done} / {total} файлов..."));
+                    }
+                }
+                Ok((done, 0))
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("Ошибка распаковки ZIP: {e}")))??
+        }
     };
-    if is_cf {
-        let files_dir = pack_files_dir(state, pack_id);
-        if replace && files_dir.exists() {
-            let _ = std::fs::remove_dir_all(&files_dir);
-        }
-        std::fs::create_dir_all(&files_dir)?;
-        let cf_key = db::get_curseforge_api_key(&state.db);
-        let parsed = parse_curseforge_zip_bytes(&state.http, raw, &cf_key).await?;
-        for (rel, data) in &parsed.overrides {
-            let target = files_dir.join(rel);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(target, data)?;
-        }
-        write_external_files(state, pack_id, &parsed.external_files)?;
-        return Ok((parsed.overrides.len(), parsed.external_files.len()));
-    }
-    apply_archive_bytes(state, pack_id, raw, replace)
+
+    on_progress("Индексация файлов сборки...".to_string());
+    let state_idx = state.clone();
+    let pack_id_idx = pack_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let _ = compute_manifest(&state_idx, &pack_id_idx);
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Ошибка индексации файлов: {e}")))?;
+
+    Ok((extracted, ext_count))
 }
 
 pub fn router() -> Router<AppState> {
@@ -390,6 +729,26 @@ pub fn router() -> Router<AppState> {
         .route("/api/admin/modpacks/{pack_id}/icon", post(upload_pack_icon).delete(delete_pack_icon))
         .route("/api/admin/modpacks/{pack_id}/icon-url", post(upload_pack_icon_url))
         .route("/api/admin/modpacks/{pack_id}/upload-zip", post(upload_pack_zip))
+        .route(
+            "/api/admin/modpacks/{pack_id}/upload-zip/init",
+            post(upload_pack_zip_init),
+        )
+        .route(
+            "/api/admin/modpacks/{pack_id}/upload-zip/{upload_id}/chunk",
+            put(upload_pack_zip_chunk),
+        )
+        .route(
+            "/api/admin/modpacks/{pack_id}/upload-zip/{upload_id}/complete",
+            post(upload_pack_zip_complete),
+        )
+        .route(
+            "/api/admin/modpacks/{pack_id}/upload-zip/{upload_id}",
+            delete(upload_pack_zip_abort),
+        )
+        .route(
+            "/api/admin/modpacks/{pack_id}/upload-zip/jobs/{job_id}",
+            get(upload_pack_zip_job_status),
+        )
         .route(
             "/api/admin/modpacks/{pack_id}/files",
             post(upload_pack_files).delete(delete_pack_file),
@@ -466,12 +825,31 @@ async fn download_pack_file(
     if !target_canon.starts_with(&base_canon) || !target_canon.is_file() {
         return ApiError::not_found("Файл не найден в сборке").into_response();
     }
-    match std::fs::read(&target_canon) {
-        Ok(bytes) => (
-            [(header::CONTENT_TYPE, "application/octet-stream")],
-            axum::body::Body::from(bytes),
-        )
-            .into_response(),
+    match tokio::fs::File::open(&target_canon).await {
+        Ok(file) => {
+            let len = file.metadata().await.map(|m| m.len()).ok();
+            let stream = futures_util::stream::unfold(Some(file), |opt_file| async move {
+                let mut f = opt_file?;
+                let mut buf = vec![0u8; 65536];
+                match f.read(&mut buf).await {
+                    Ok(0) => None,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), Some(f)))
+                    }
+                    Err(e) => Some((Err(e), None)),
+                }
+            });
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/octet-stream");
+            if let Some(l) = len {
+                builder = builder.header(header::CONTENT_LENGTH, l.to_string());
+            }
+            builder
+                .body(axum::body::Body::from_stream(stream))
+                .unwrap_or_else(|_| ApiError::internal("Ошибка чтения файла").into_response())
+        }
         Err(_) => ApiError::not_found("Файл не найден в сборке").into_response(),
     }
 }
@@ -834,6 +1212,320 @@ async fn delete_pack_icon(
     Ok(Json(json!({ "modpack": pack_to_json(&state, &updated) })).into_response())
 }
 
+fn cleanup_stale_uploads(state: &AppState) {
+    let now = Instant::now();
+    let mut active_paths: HashSet<PathBuf> = HashSet::new();
+    {
+        let mut sessions = state.upload_sessions.lock();
+        sessions.retain(|_, s| {
+            if now.duration_since(s.updated_at) > UPLOAD_TTL {
+                let _ = std::fs::remove_file(&s.temp_path);
+                false
+            } else {
+                active_paths.insert(s.temp_path.clone());
+                true
+            }
+        });
+    }
+    {
+        let mut jobs = state.upload_jobs.lock();
+        jobs.retain(|_, j| j.status == "running" || now.duration_since(j.updated_at) <= UPLOAD_TTL);
+    }
+    let dir = uploads_tmp_dir(state);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if active_paths.contains(&path) {
+                continue;
+            }
+            let is_stale = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|mt| mt.elapsed().ok())
+                .map(|age| age > UPLOAD_TTL)
+                .unwrap_or(false);
+            if is_stale {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadZipInitBody {
+    filename: String,
+    total_size: u64,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn upload_pack_zip_init(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(pack_id): AxumPath<String>,
+    Json(body): Json<UploadZipInitBody>,
+) -> ApiResult {
+    let admin = current_user(&state, &headers, None)?;
+    require_admin(&admin)?;
+    let row = get_pack_or_404(&state, &pack_id)?;
+    if body.total_size == 0 {
+        return Err(ApiError::bad_request("Архив пустой"));
+    }
+
+    cleanup_stale_uploads(&state);
+    let tmp_dir = uploads_tmp_dir(&state);
+    std::fs::create_dir_all(&tmp_dir)?;
+
+    let upload_id = Uuid::new_v4().simple().to_string();
+    let temp_path = tmp_dir.join(format!("{upload_id}.zip.part"));
+    File::create(&temp_path)?;
+
+    state.upload_sessions.lock().insert(
+        upload_id.clone(),
+        UploadSession {
+            pack_id: row.id,
+            filename: body.filename,
+            total_size: body.total_size,
+            received_bytes: 0,
+            replace: body.replace,
+            temp_path,
+            updated_at: Instant::now(),
+        },
+    );
+
+    Ok(Json(json!({
+        "upload_id": upload_id,
+        "chunk_size": CHUNK_SIZE_BYTES,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct UploadChunkQuery {
+    offset: u64,
+}
+
+async fn upload_pack_zip_chunk(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((pack_id, upload_id)): AxumPath<(String, String)>,
+    Query(q): Query<UploadChunkQuery>,
+    body: Bytes,
+) -> ApiResult {
+    let admin = current_user(&state, &headers, None)?;
+    require_admin(&admin)?;
+    let row = get_pack_or_404(&state, &pack_id)?;
+
+    let temp_path = {
+        let sessions = state.upload_sessions.lock();
+        let session = sessions
+            .get(&upload_id)
+            .filter(|s| s.pack_id == row.id)
+            .ok_or_else(|| ApiError::not_found("Сессия загрузки не найдена или истекла"))?;
+        if q.offset > session.received_bytes {
+            return Err(ApiError::bad_request("Некорректное смещение чанка"));
+        }
+        let end = q
+            .offset
+            .checked_add(body.len() as u64)
+            .ok_or_else(|| ApiError::bad_request("Переполнение размера чанка"))?;
+        if end > session.total_size {
+            return Err(ApiError::bad_request("Превышен заявленный размер архива"));
+        }
+        session.temp_path.clone()
+    };
+
+    let chunk_len = body.len() as u64;
+    let offset = q.offset;
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let mut f = OpenOptions::new().write(true).open(&temp_path)?;
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(&body)?;
+        f.flush()?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Ошибка записи чанка: {e}")))?
+    .map_err(ApiError::from)?;
+
+    let received_bytes = {
+        let mut sessions = state.upload_sessions.lock();
+        let session = sessions
+            .get_mut(&upload_id)
+            .filter(|s| s.pack_id == row.id)
+            .ok_or_else(|| ApiError::not_found("Сессия загрузки не найдена или истекла"))?;
+        session.received_bytes = session.received_bytes.max(offset + chunk_len);
+        session.updated_at = Instant::now();
+        session.received_bytes
+    };
+
+    Ok(Json(json!({ "received_bytes": received_bytes })).into_response())
+}
+
+async fn upload_pack_zip_abort(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((pack_id, upload_id)): AxumPath<(String, String)>,
+) -> ApiResult {
+    let admin = current_user(&state, &headers, None)?;
+    require_admin(&admin)?;
+    let row = get_pack_or_404(&state, &pack_id)?;
+
+    let removed = {
+        let mut sessions = state.upload_sessions.lock();
+        if sessions.get(&upload_id).map(|s| s.pack_id == row.id).unwrap_or(false) {
+            sessions.remove(&upload_id)
+        } else {
+            None
+        }
+    };
+    if let Some(session) = removed {
+        let _ = std::fs::remove_file(&session.temp_path);
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn upload_pack_zip_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((pack_id, upload_id)): AxumPath<(String, String)>,
+) -> ApiResult {
+    let admin = current_user(&state, &headers, None)?;
+    require_admin(&admin)?;
+    let row = get_pack_or_404(&state, &pack_id)?;
+
+    let session = {
+        let mut sessions = state.upload_sessions.lock();
+        let valid = sessions
+            .get(&upload_id)
+            .filter(|s| s.pack_id == row.id)
+            .ok_or_else(|| ApiError::not_found("Сессия загрузки не найдена или истекла"))?;
+        if valid.received_bytes != valid.total_size || valid.total_size == 0 {
+            return Err(ApiError::bad_request(format!(
+                "Архив загружен не полностью ({} из {} байт)",
+                valid.received_bytes, valid.total_size
+            )));
+        }
+        sessions.remove(&upload_id).expect("checked above")
+    };
+
+    let job_id = Uuid::new_v4().simple().to_string();
+    state.upload_jobs.lock().insert(
+        job_id.clone(),
+        UploadJobStatus {
+            pack_id: row.id.clone(),
+            status: "running".to_string(),
+            stage: "Подготовка к распаковке...".to_string(),
+            extracted_count: 0,
+            external_count: 0,
+            detail: None,
+            modpack: None,
+            updated_at: Instant::now(),
+        },
+    );
+
+    let state_bg = state.clone();
+    let job_id_bg = job_id.clone();
+    let pack_id_bg = row.id.clone();
+    let temp_path_bg = session.temp_path;
+    let replace = session.replace;
+    let _filename = session.filename;
+
+    tokio::spawn(async move {
+        let state_prog = state_bg.clone();
+        let jid_prog = job_id_bg.clone();
+        let res = apply_archive_file_async(&state_bg, &pack_id_bg, &temp_path_bg, replace, move |stage| {
+            if let Some(job) = state_prog.upload_jobs.lock().get_mut(&jid_prog) {
+                job.stage = stage;
+                job.updated_at = Instant::now();
+            }
+        })
+        .await;
+
+        let _ = std::fs::remove_file(&temp_path_bg);
+
+        match res {
+            Ok((extracted, ext_count)) => {
+                if let Err(e) = bump_revision(&state_bg, &pack_id_bg) {
+                    if let Some(job) = state_bg.upload_jobs.lock().get_mut(&job_id_bg) {
+                        job.status = "error".to_string();
+                        job.stage = "Ошибка обновления ревизии".to_string();
+                        job.detail = Some(e.detail);
+                        job.updated_at = Instant::now();
+                    }
+                    return;
+                }
+                let state_json = state_bg.clone();
+                let pid_json = pack_id_bg.clone();
+                let pack_res = tokio::task::spawn_blocking(move || {
+                    let updated = get_pack_or_404(&state_json, &pid_json)?;
+                    Ok::<Value, ApiError>(pack_to_json(&state_json, &updated))
+                })
+                .await;
+                match pack_res {
+                    Ok(Ok(pack_val)) => {
+                        if let Some(job) = state_bg.upload_jobs.lock().get_mut(&job_id_bg) {
+                            job.status = "done".to_string();
+                            job.stage = "Готово!".to_string();
+                            job.extracted_count = extracted;
+                            job.external_count = ext_count;
+                            job.modpack = Some(pack_val);
+                            job.updated_at = Instant::now();
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(job) = state_bg.upload_jobs.lock().get_mut(&job_id_bg) {
+                            job.status = "error".to_string();
+                            job.stage = "Ошибка чтения сборки".to_string();
+                            job.detail = Some(e.detail);
+                            job.updated_at = Instant::now();
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(job) = state_bg.upload_jobs.lock().get_mut(&job_id_bg) {
+                            job.status = "error".to_string();
+                            job.stage = "Внутренняя ошибка".to_string();
+                            job.detail = Some(e.to_string());
+                            job.updated_at = Instant::now();
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if let Some(job) = state_bg.upload_jobs.lock().get_mut(&job_id_bg) {
+                    job.status = "error".to_string();
+                    job.stage = "Ошибка распаковки".to_string();
+                    job.detail = Some(e.detail);
+                    job.updated_at = Instant::now();
+                }
+            }
+        }
+    });
+
+    Ok(Json(json!({ "job_id": job_id })).into_response())
+}
+
+async fn upload_pack_zip_job_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((pack_id, job_id)): AxumPath<(String, String)>,
+) -> ApiResult {
+    let admin = current_user(&state, &headers, None)?;
+    require_admin(&admin)?;
+    let row = get_pack_or_404(&state, &pack_id)?;
+
+    let job = state
+        .upload_jobs
+        .lock()
+        .get(&job_id)
+        .filter(|j| j.pack_id == row.id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("Задача распаковки не найдена"))?;
+
+    Ok(Json(job).into_response())
+}
+
 async fn upload_pack_zip(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -843,40 +1535,75 @@ async fn upload_pack_zip(
     let admin = current_user(&state, &headers, None)?;
     require_admin(&admin)?;
     let row = get_pack_or_404(&state, &pack_id)?;
+    cleanup_stale_uploads(&state);
 
-    let mut raw = Vec::new();
+    let tmp_dir = uploads_tmp_dir(&state);
+    tokio::fs::create_dir_all(&tmp_dir).await?;
+    let temp_path = tmp_dir.join(format!("legacy_{}.zip.part", Uuid::new_v4().simple()));
+
+    let mut has_file = false;
     let mut replace = false;
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|_| ApiError::bad_request("Некорректный multipart-запрос"))?
-    {
-        match field.name() {
-            Some("file") => {
-                raw = field
-                    .bytes()
-                    .await
-                    .map_err(|_| ApiError::bad_request("Ошибка чтения архива"))?
-                    .to_vec();
+    let stream_res: Result<(), ApiError> = async {
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|_| ApiError::bad_request("Некорректный multipart-запрос"))?
+        {
+            match field.name() {
+                Some("file") => {
+                    let mut out = tokio::fs::File::create(&temp_path).await?;
+                    let mut written = 0u64;
+                    while let Some(chunk) = field
+                        .chunk()
+                        .await
+                        .map_err(|_| ApiError::bad_request("Ошибка чтения архива"))?
+                    {
+                        out.write_all(&chunk).await?;
+                        written += chunk.len() as u64;
+                    }
+                    out.flush().await?;
+                    if written > 0 {
+                        has_file = true;
+                    }
+                }
+                Some("replace") => {
+                    let text = field.text().await.unwrap_or_default();
+                    replace = text.trim().eq_ignore_ascii_case("true") || text.trim() == "1";
+                }
+                _ => {}
             }
-            Some("replace") => {
-                let text = field.text().await.unwrap_or_default();
-                replace = text.trim().eq_ignore_ascii_case("true") || text.trim() == "1";
-            }
-            _ => {}
         }
+        Ok(())
     }
-    if raw.is_empty() {
+    .await;
+
+    if let Err(e) = stream_res {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(e);
+    }
+    if !has_file {
+        let _ = tokio::fs::remove_file(&temp_path).await;
         return Err(ApiError::bad_request("ZIP-файл не передан"));
     }
 
-    let (extracted, ext_count) = apply_archive_async(&state, &row.id, &raw, replace).await?;
+    let apply_res = apply_archive_file_async(&state, &row.id, &temp_path, replace, |_| {}).await;
+    let _ = tokio::fs::remove_file(&temp_path).await;
+    let (extracted, ext_count) = apply_res?;
+
     bump_revision(&state, &row.id)?;
-    let updated = get_pack_or_404(&state, &row.id)?;
+    let state_json = state.clone();
+    let pid_json = row.id.clone();
+    let pack_val = tokio::task::spawn_blocking(move || {
+        let updated = get_pack_or_404(&state_json, &pid_json)?;
+        Ok::<Value, ApiError>(pack_to_json(&state_json, &updated))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Ошибка сборки манифеста: {e}")))??;
+
     Ok(Json(json!({
         "extracted_count": extracted,
         "external_count": ext_count,
-        "modpack": pack_to_json(&state, &updated),
+        "modpack": pack_val,
     }))
     .into_response())
 }
@@ -891,48 +1618,73 @@ async fn upload_pack_files(
     require_admin(&admin)?;
     let row = get_pack_or_404(&state, &pack_id)?;
 
+    let tmp_dir = uploads_tmp_dir(&state);
+    tokio::fs::create_dir_all(&tmp_dir).await?;
+
     let mut subdir = String::from("mods");
-    let mut uploaded: Vec<(String, Vec<u8>)> = Vec::new();
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|_| ApiError::bad_request("Некорректный multipart-запрос"))?
-    {
-        match field.name() {
-            Some("subdir") => {
-                let s = field.text().await.unwrap_or_default();
-                let clean = s.trim().trim_matches('/');
-                if !clean.is_empty() {
-                    subdir = clean.to_string();
-                } else {
-                    subdir.clear();
+    let mut staged: Vec<(String, PathBuf)> = Vec::new();
+    let stream_res: Result<(), ApiError> = async {
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|_| ApiError::bad_request("Некорректный multipart-запрос"))?
+        {
+            match field.name() {
+                Some("subdir") => {
+                    let s = field.text().await.unwrap_or_default();
+                    let clean = s.trim().trim_matches('/');
+                    if !clean.is_empty() {
+                        subdir = clean.to_string();
+                    } else {
+                        subdir.clear();
+                    }
                 }
-            }
-            Some("files") | Some("file") => {
-                let fname = field
-                    .file_name()
-                    .map(String::from)
-                    .unwrap_or_else(|| "file.bin".to_string());
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|_| ApiError::bad_request("Ошибка чтения файла"))?
-                    .to_vec();
-                if !bytes.is_empty() {
-                    uploaded.push((fname, bytes));
+                Some("files") | Some("file") => {
+                    let fname = field
+                        .file_name()
+                        .map(String::from)
+                        .unwrap_or_else(|| "file.bin".to_string());
+                    let part_path = tmp_dir.join(format!("file_{}.part", Uuid::new_v4().simple()));
+                    let mut out = tokio::fs::File::create(&part_path).await?;
+                    let mut written = 0u64;
+                    while let Some(chunk) = field
+                        .chunk()
+                        .await
+                        .map_err(|_| ApiError::bad_request("Ошибка чтения файла"))?
+                    {
+                        out.write_all(&chunk).await?;
+                        written += chunk.len() as u64;
+                    }
+                    out.flush().await?;
+                    drop(out);
+                    if written > 0 {
+                        staged.push((fname, part_path));
+                    } else {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        Ok(())
     }
-    if uploaded.is_empty() {
+    .await;
+
+    if let Err(e) = stream_res {
+        for (_, p) in staged {
+            let _ = tokio::fs::remove_file(p).await;
+        }
+        return Err(e);
+    }
+    if staged.is_empty() {
         return Err(ApiError::bad_request("Файлы не переданы"));
     }
 
     let files_dir = pack_files_dir(&state, &row.id);
     std::fs::create_dir_all(&files_dir)?;
     let mut saved = 0usize;
-    for (fname, data) in uploaded {
+    let mut staged_iter = staged.into_iter();
+    while let Some((fname, part_path)) = staged_iter.next() {
         let base_name = Path::new(&fname)
             .file_name()
             .and_then(|n| n.to_str())
@@ -942,20 +1694,46 @@ async fn upload_pack_files(
         } else {
             format!("{subdir}/{base_name}")
         };
-        let rel = sanitize_pack_rel_path(&rel_raw)?;
+        let rel = match sanitize_pack_rel_path(&rel_raw) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part_path);
+                for (_, rest_p) in staged_iter {
+                    let _ = std::fs::remove_file(rest_p);
+                }
+                return Err(e);
+            }
+        };
         let target = files_dir.join(&rel);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(target, data)?;
+        if std::fs::rename(&part_path, &target).is_err() {
+            if let Err(e) = std::fs::copy(&part_path, &target) {
+                let _ = std::fs::remove_file(&part_path);
+                for (_, rest_p) in staged_iter {
+                    let _ = std::fs::remove_file(rest_p);
+                }
+                return Err(e.into());
+            }
+            let _ = std::fs::remove_file(&part_path);
+        }
         saved += 1;
     }
 
     bump_revision(&state, &row.id)?;
-    let updated = get_pack_or_404(&state, &row.id)?;
+    let state_json = state.clone();
+    let pid_json = row.id.clone();
+    let pack_val = tokio::task::spawn_blocking(move || {
+        let updated = get_pack_or_404(&state_json, &pid_json)?;
+        Ok::<Value, ApiError>(pack_to_json(&state_json, &updated))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Ошибка сборки манифеста: {e}")))??;
+
     Ok(Json(json!({
         "uploaded_count": saved,
-        "modpack": pack_to_json(&state, &updated),
+        "modpack": pack_val,
     }))
     .into_response())
 }

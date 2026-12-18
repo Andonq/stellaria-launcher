@@ -581,3 +581,269 @@ async fn lan_websocket_relay_concurrent_guests() {
     echo_task.abort();
     server_task.abort();
 }
+
+#[tokio::test]
+async fn chunked_zip_upload_retry_job_polling_and_manifest_cache() {
+    let (base_url, tmp, server_task) = spawn_backend().await;
+    let client = Client::new();
+
+    let adm_json: Value = client
+        .post(format!("{base_url}/api/admin/login"))
+        .json(&json!({ "username": "admin", "password": "stellaria" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let adm_token = adm_json["access_token"].as_str().unwrap().to_string();
+
+    let pack_json: Value = client
+        .post(format!("{base_url}/api/admin/modpacks"))
+        .bearer_auth(&adm_token)
+        .json(&json!({
+            "slug": "chunked-pack",
+            "name": "Chunked Pack",
+            "mc_version": "1.20.1",
+            "loader": "forge",
+            "is_published": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pack_id = pack_json["modpack"]["id"].as_str().unwrap().to_string();
+
+    let jar_payload: Vec<u8> = (0..16384).map(|i| (i % 251) as u8).collect();
+    let zip_bytes = make_zip(&[
+        ("mods/chunked.jar", &jar_payload),
+        ("config/main.toml", b"difficulty = 2\n"),
+    ]);
+
+    let init_res: Value = client
+        .post(format!("{base_url}/api/admin/modpacks/{pack_id}/upload-zip/init"))
+        .bearer_auth(&adm_token)
+        .json(&json!({
+            "filename": "LOTA.zip",
+            "total_size": zip_bytes.len(),
+            "replace": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let upload_id = init_res["upload_id"].as_str().unwrap().to_string();
+
+    let split1 = zip_bytes.len() / 3;
+    let split2 = (zip_bytes.len() * 2) / 3;
+    let chunks = [
+        (0usize, &zip_bytes[..split1]),
+        (0usize, &zip_bytes[..split1]), // idempotent retry of chunk 0
+        (split1, &zip_bytes[split1..split2]),
+        (split2, &zip_bytes[split2..]),
+    ];
+
+    for (offset, slice) in chunks {
+        let r = client
+            .put(format!(
+                "{base_url}/api/admin/modpacks/{pack_id}/upload-zip/{upload_id}/chunk?offset={offset}"
+            ))
+            .bearer_auth(&adm_token)
+            .body(slice.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+    }
+
+    let comp_res: Value = client
+        .post(format!(
+            "{base_url}/api/admin/modpacks/{pack_id}/upload-zip/{upload_id}/complete"
+        ))
+        .bearer_auth(&adm_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_id = comp_res["job_id"].as_str().unwrap().to_string();
+
+    let mut job_done: Option<Value> = None;
+    for _ in 0..50 {
+        let job: Value = client
+            .get(format!(
+                "{base_url}/api/admin/modpacks/{pack_id}/upload-zip/jobs/{job_id}"
+            ))
+            .bearer_auth(&adm_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if job["status"] == "done" {
+            job_done = Some(job);
+            break;
+        }
+        assert_ne!(job["status"], "error", "job failed: {job}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let job = job_done.expect("chunked upload job should complete");
+    assert_eq!(job["extracted_count"], 2);
+    assert_eq!(job["modpack"]["revision"], 2);
+
+    // Manifest cache file must be populated on disk
+    let cache_path = tmp
+        .path()
+        .join("modpacks")
+        .join(&pack_id)
+        .join("local_manifest_cache.json");
+    assert!(cache_path.is_file(), "local_manifest_cache.json missing");
+
+    // Streaming file download must include Content-Length and exact bytes
+    let dl = client
+        .get(format!(
+            "{base_url}/api/modpacks/{pack_id}/files/mods/chunked.jar"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status().as_u16(), 200);
+    assert_eq!(
+        dl.headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some(jar_payload.len().to_string().as_str())
+    );
+    assert_eq!(dl.bytes().await.unwrap().as_ref(), jar_payload.as_slice());
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn nested_instance_and_flat_jar_zip_extraction() {
+    let (base_url, _tmp, server_task) = spawn_backend().await;
+    let client = Client::new();
+
+    let adm_json: Value = client
+        .post(format!("{base_url}/api/admin/login"))
+        .json(&json!({ "username": "admin", "password": "stellaria" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let adm_token = adm_json["access_token"].as_str().unwrap().to_string();
+
+    let pack_json: Value = client
+        .post(format!("{base_url}/api/admin/modpacks"))
+        .bearer_auth(&adm_token)
+        .json(&json!({
+            "slug": "nested-pack",
+            "name": "Nested Pack",
+            "mc_version": "1.20.1",
+            "loader": "forge",
+            "is_published": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pack_id = pack_json["modpack"]["id"].as_str().unwrap().to_string();
+
+    // 1. Two-level wrapper (LOTA/.minecraft/...) + sibling instance.cfg + __MACOSX junk
+    let nested_zip = make_zip(&[
+        ("LOTA/.minecraft/mods/a.jar", b"mod-a"),
+        ("LOTA/.minecraft/config/a.toml", b"flag = true\n"),
+        ("LOTA/instance.cfg", b"name=LOTA\n"),
+        ("LOTA/__MACOSX/._a.jar", b"junk"),
+    ]);
+    let r1 = client
+        .post(format!("{base_url}/api/admin/modpacks/{pack_id}/upload-zip"))
+        .bearer_auth(&adm_token)
+        .multipart(
+            multipart::Form::new()
+                .text("replace", "true")
+                .part(
+                    "file",
+                    multipart::Part::bytes(nested_zip)
+                        .file_name("LOTA.zip")
+                        .mime_str("application/zip")
+                        .unwrap(),
+                ),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+    let r1_json: Value = r1.json().await.unwrap();
+    assert_eq!(r1_json["extracted_count"], 2);
+
+    let mf1: Value = client
+        .get(format!("{base_url}/api/modpacks/{pack_id}/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paths1: Vec<&str> = mf1["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths1, vec!["config/a.toml", "mods/a.jar"]);
+
+    // 2. Flat folder of .jar mods (LOTA/some_mod.jar) with replace=true
+    let flat_zip = make_zip(&[
+        ("LOTA/some_mod.jar", b"flat-mod"),
+        ("LOTA/README.txt", b"notes"),
+    ]);
+    let r2 = client
+        .post(format!("{base_url}/api/admin/modpacks/{pack_id}/upload-zip"))
+        .bearer_auth(&adm_token)
+        .multipart(
+            multipart::Form::new()
+                .text("replace", "true")
+                .part(
+                    "file",
+                    multipart::Part::bytes(flat_zip)
+                        .file_name("LOTA-mods.zip")
+                        .mime_str("application/zip")
+                        .unwrap(),
+                ),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status().as_u16(), 200);
+    let r2_json: Value = r2.json().await.unwrap();
+    assert_eq!(r2_json["extracted_count"], 1);
+
+    let mf2: Value = client
+        .get(format!("{base_url}/api/modpacks/{pack_id}/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paths2: Vec<&str> = mf2["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths2, vec!["mods/some_mod.jar"]);
+
+    server_task.abort();
+}

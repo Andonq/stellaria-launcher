@@ -682,10 +682,99 @@ $el("#ext-import-submit").addEventListener("click", async () => {
 // ---------- Files Drawer ----------
 window.openFilesDrawer = async (packId: string) => {
   state.activeDrawerPackId = packId;
-  $el("#drawer-status").textContent = "";
+  setDrawerProgress(null, "");
   $el("#files-drawer").classList.remove("hidden");
   await refreshDrawer();
 };
+
+function setDrawerProgress(percent: number | null, text?: string): void {
+  if (text !== undefined) {
+    $el("#drawer-status").textContent = text;
+  }
+  const wrap = $el("#drawer-progress-wrap");
+  const bar = $el("#drawer-progress-bar");
+  if (percent === null) {
+    wrap.classList.add("hidden");
+    bar.style.width = "0%";
+  } else {
+    const clamped = Math.max(0, Math.min(100, percent));
+    wrap.classList.remove("hidden");
+    bar.style.width = `${clamped.toFixed(1)}%`;
+  }
+}
+
+const sleepMs = (ms: number): Promise<void> =>
+  new Promise((resolve) => window.setTimeout(resolve, ms));
+
+function setDrawerUploadBusy(busy: boolean): void {
+  $btn("#upload-zip-btn").disabled = busy;
+  $btn("#upload-files-btn").disabled = busy;
+}
+
+async function uploadChunkWithRetry(
+  url: string,
+  chunk: Blob,
+  onRetry: (attempt: number, maxAttempts: number) => void
+): Promise<void> {
+  const backoff = [1000, 2000, 4000, 6000];
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 90000);
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/octet-stream",
+      };
+      if (state.token) {
+        headers["Authorization"] = `Bearer ${state.token}`;
+      }
+      const res = await fetch(url, {
+        method: "PUT",
+        headers,
+        body: chunk,
+        signal: ctrl.signal,
+      });
+      if (res.ok) {
+        return;
+      }
+      const text = await res.text();
+      let detail = `HTTP ${res.status}`;
+      try {
+        const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        if (typeof parsed.detail === "string" && parsed.detail) {
+          detail = parsed.detail;
+        }
+      } catch {
+        if (text) detail = text;
+      }
+      if (res.status === 401 || res.status === 403) {
+        logout();
+        throw new Error(detail);
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+        throw new Error(detail);
+      }
+      throw new Error(detail);
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
+      const isRetryable =
+        isAbort ||
+        (err instanceof TypeError) ||
+        (err instanceof Error &&
+          /^HTTP (408|429|5\d\d)/.test(err.message));
+      if (!isRetryable || attempt === maxAttempts) {
+        if (isAbort) {
+          throw new Error("Превышено время ожидания ответа сервера при передаче чанка.");
+        }
+        throw err;
+      }
+      onRetry(attempt, maxAttempts);
+      await sleepMs(backoff[Math.min(attempt - 1, backoff.length - 1)]);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+}
 
 async function refreshDrawer(): Promise<void> {
   const packId = state.activeDrawerPackId;
@@ -730,56 +819,206 @@ async function refreshDrawer(): Promise<void> {
 $el("#close-drawer").addEventListener("click", () => {
   $el("#files-drawer").classList.add("hidden");
   state.activeDrawerPackId = null;
+  setDrawerProgress(null, "");
   void loadModpacks();
 });
 
 $el("#upload-zip-btn").addEventListener("click", async () => {
   const input = $input("#zip-file-input");
+  const packId = state.activeDrawerPackId;
+  if (!packId) return;
   if (!input.files?.length) {
     toast("Выберите ZIP-архив");
     return;
   }
-  const fd = new FormData();
-  fd.append("file", input.files[0]);
-  fd.append("replace", $input("#zip-replace-check").checked ? "true" : "false");
-  $el("#drawer-status").textContent = "Загрузка и распаковка ZIP...";
+  const file = input.files[0];
+  const replace = $input("#zip-replace-check").checked;
+  setDrawerUploadBusy(true);
+  let uploadId = "";
+  let completed = false;
   try {
-    await api(`/api/admin/modpacks/${state.activeDrawerPackId}/upload-zip`, {
-      method: "POST",
-      body: fd,
-    });
+    setDrawerProgress(0, `Подготовка загрузки ${file.name} (${fmtBytes(file.size)})...`);
+    const init = await api<{ upload_id: string; chunk_size: number }>(
+      `/api/admin/modpacks/${packId}/upload-zip/init`,
+      {
+        method: "POST",
+        json: {
+          filename: file.name,
+          total_size: file.size,
+          replace,
+        },
+      }
+    );
+    uploadId = init.upload_id;
+    const chunkSize = Math.max(1024 * 1024, init.chunk_size || 8 * 1024 * 1024);
+
+    let offset = 0;
+    const startedAt = performance.now();
+    while (offset < file.size) {
+      const end = Math.min(file.size, offset + chunkSize);
+      const slice = file.slice(offset, end);
+      await uploadChunkWithRetry(
+        `/api/admin/modpacks/${packId}/upload-zip/${uploadId}/chunk?offset=${offset}`,
+        slice,
+        (attempt, maxAttempts) => {
+          const pct = Math.round((offset / file.size) * 90);
+          setDrawerProgress(pct, `Повтор чанка (${attempt}/${maxAttempts})...`);
+        }
+      );
+      offset = end;
+      const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+      const speedMb = (offset / (1024 * 1024) / elapsedSec).toFixed(1);
+      const pct = Math.round((offset / file.size) * 100);
+      const barPct = (offset / file.size) * 90;
+      setDrawerProgress(
+        barPct,
+        `Загрузка ${file.name}: ${pct}% (${fmtBytes(offset)} / ${fmtBytes(file.size)}) · ${speedMb} МБ/с`
+      );
+    }
+
+    setDrawerProgress(92, "Запуск распаковки на сервере...");
+    const { job_id } = await api<{ job_id: string }>(
+      `/api/admin/modpacks/${packId}/upload-zip/${uploadId}/complete`,
+      { method: "POST" }
+    );
+    completed = true;
+    setDrawerProgress(95, "Распаковка архива на сервере...");
+
+    let pollErrors = 0;
+    while (true) {
+      await sleepMs(800);
+      try {
+        const job = await api<{
+          status: string;
+          stage: string;
+          detail?: string | null;
+        }>(`/api/admin/modpacks/${packId}/upload-zip/jobs/${job_id}`);
+        pollErrors = 0;
+        if (job.status === "done") {
+          setDrawerProgress(100, "ZIP успешно загружен и распакован!");
+          break;
+        }
+        if (job.status === "error") {
+          throw new Error(job.detail || "Ошибка распаковки архива");
+        }
+        setDrawerProgress(95, job.stage || "Распаковка архива на сервере...");
+      } catch (pollErr) {
+        if (
+          pollErr instanceof Error &&
+          pollErr.message !== "Failed to fetch" &&
+          !pollErr.message.includes("NetworkError") &&
+          !pollErr.message.includes("load failed") &&
+          !pollErr.message.startsWith("HTTP 5")
+        ) {
+          throw pollErr;
+        }
+        pollErrors++;
+        if (pollErrors > 5) {
+          throw pollErr;
+        }
+      }
+    }
+
     input.value = "";
-    $el("#drawer-status").textContent = "ZIP успешно загружен!";
     await refreshDrawer();
     await loadModpacks();
   } catch (err) {
-    $el("#drawer-status").textContent = `Ошибка: ${friendlyError(err)}`;
+    if (uploadId && !completed) {
+      void api(`/api/admin/modpacks/${packId}/upload-zip/${uploadId}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+    setDrawerProgress(null, `Ошибка: ${friendlyError(err)}`);
+  } finally {
+    setDrawerUploadBusy(false);
   }
 });
 
 $el("#upload-files-btn").addEventListener("click", async () => {
   const input = $input("#single-files-input");
+  const packId = state.activeDrawerPackId;
+  if (!packId) return;
   if (!input.files?.length) {
     toast("Выберите файлы для загрузки");
     return;
   }
-  const fd = new FormData();
-  fd.append("subdir", $select("#files-subdir").value);
-  for (const file of Array.from(input.files)) {
-    fd.append("files", file);
+  const files = Array.from(input.files);
+  const subdir = $select("#files-subdir").value;
+
+  const batches: File[][] = [];
+  let current: File[] = [];
+  let currentBytes = 0;
+  const maxBatchFiles = 10;
+  const maxBatchBytes = 16 * 1024 * 1024;
+  for (const f of files) {
+    if (
+      current.length > 0 &&
+      (current.length >= maxBatchFiles || currentBytes + f.size > maxBatchBytes)
+    ) {
+      batches.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(f);
+    currentBytes += f.size;
   }
-  $el("#drawer-status").textContent = "Загрузка файлов...";
+  if (current.length > 0) {
+    batches.push(current);
+  }
+
+  setDrawerUploadBusy(true);
   try {
-    await api(`/api/admin/modpacks/${state.activeDrawerPackId}/files`, {
-      method: "POST",
-      body: fd,
-    });
+    let uploadedCount = 0;
+    for (const batch of batches) {
+      const fd = new FormData();
+      fd.append("subdir", subdir);
+      for (const file of batch) {
+        fd.append("files", file);
+      }
+      setDrawerProgress(
+        (uploadedCount / files.length) * 100,
+        `Загрузка файлов: ${uploadedCount}/${files.length}...`
+      );
+      let lastErr: unknown;
+      const backoff = [1000, 2000, 4000];
+      let ok = false;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+          await api(`/api/admin/modpacks/${packId}/files`, {
+            method: "POST",
+            body: fd,
+          });
+          ok = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          const retryable =
+            msg === "Failed to fetch" ||
+            msg.includes("NetworkError") ||
+            msg.includes("load failed") ||
+            /^HTTP (408|429|5\d\d)/.test(msg);
+          if (!retryable || attempt === 4) {
+            throw err;
+          }
+          await sleepMs(backoff[attempt - 1]);
+        }
+      }
+      if (!ok) throw lastErr;
+      uploadedCount += batch.length;
+      setDrawerProgress(
+        (uploadedCount / files.length) * 100,
+        `Загрузка файлов: ${uploadedCount}/${files.length}...`
+      );
+    }
     input.value = "";
-    $el("#drawer-status").textContent = "Файлы добавлены!";
+    setDrawerProgress(100, "Файлы добавлены!");
     await refreshDrawer();
     await loadModpacks();
   } catch (err) {
-    $el("#drawer-status").textContent = `Ошибка: ${friendlyError(err)}`;
+    setDrawerProgress(null, `Ошибка: ${friendlyError(err)}`);
+  } finally {
+    setDrawerUploadBusy(false);
   }
 });
 
