@@ -118,7 +118,10 @@ pub fn build_router(state: AppState) -> Router {
         .merge(auth::router())
         .merge(modpacks::router())
         .merge(rooms::router())
-        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024))
+        // 1 ГБ: upload_pack_zip читает архив целиком в RAM; 256 МБ резали
+        // большие сборки — браузер получал обрыв соединения посреди загрузки
+        // («Failed to fetch») вместо внятной HTTP-ошибки.
+        .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024 * 1024))
         .layer(CorsLayer::very_permissive())
         .with_state(state)
 }

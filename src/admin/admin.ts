@@ -215,6 +215,15 @@ async function api<T = Record<string, unknown>>(
   return data as T;
 }
 
+/** «Failed to fetch» / сетевые обрывы → внятная подсказка вместо сырой TypeError. */
+function friendlyError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg === "Failed to fetch" || msg.includes("NetworkError") || msg.includes("load failed")) {
+    return "Соединение с сервером оборвалось во время загрузки. Если файл большой — подождите и попробуйте ещё раз; при повторе разбейте сборку на части или загрузите моды поодиночке.";
+  }
+  return msg;
+}
+
 function showShell(user: AdminUser): void {
   state.user = user;
   $el("#admin-name-label").textContent = user.username;
@@ -744,9 +753,7 @@ $el("#upload-zip-btn").addEventListener("click", async () => {
     await refreshDrawer();
     await loadModpacks();
   } catch (err) {
-    $el("#drawer-status").textContent = `Ошибка: ${
-      err instanceof Error ? err.message : String(err)
-    }`;
+    $el("#drawer-status").textContent = `Ошибка: ${friendlyError(err)}`;
   }
 });
 
@@ -772,9 +779,7 @@ $el("#upload-files-btn").addEventListener("click", async () => {
     await refreshDrawer();
     await loadModpacks();
   } catch (err) {
-    $el("#drawer-status").textContent = `Ошибка: ${
-      err instanceof Error ? err.message : String(err)
-    }`;
+    $el("#drawer-status").textContent = `Ошибка: ${friendlyError(err)}`;
   }
 });
 
