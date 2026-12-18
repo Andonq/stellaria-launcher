@@ -592,9 +592,12 @@ fn forge_run_processors(
             continue;
         };
         classpath_parts.push(path_str(&jar_path));
-        // Python: `classpath + sep` для каждого элемента, затем jar без разделителя.
-        let mut classpath = classpath_parts.join(sep);
-        classpath.push_str(&jar_path.to_string_lossy());
+        // jar уже является последним элементом `classpath_parts`, поэтому
+        // `join(sep)` даёт ровно Python-схему (`deps + sep + jar`). Прежний
+        // `push_str(jar)` приклеивал путь jar к последней записи classpath без
+        // разделителя: процессорный jar не попадал в `-cp`, и запуск падал с
+        // `Could not find or load main class net.minecraftforge.installer.tools.ConsoleTool`.
+        let classpath = classpath_parts.join(sep);
         let mainclass = get_jar_mainclass(&jar_path)?;
 
         let mut command: Vec<String> = vec![path_str(java), "-cp".into(), classpath, mainclass];
