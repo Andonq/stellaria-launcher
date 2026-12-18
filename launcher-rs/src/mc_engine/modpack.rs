@@ -214,23 +214,46 @@ pub fn ensure_authlib_injector_sync(progress: &Option<ProgressCb>) -> Result<Pat
     Ok(jar_path)
 }
 
-async fn download_server_file_with_retry(
+fn encode_rel_path_for_url(rel_path: &str) -> String {
+    rel_path
+        .split('/')
+        .map(|seg| {
+            let mut out = String::with_capacity(seg.len());
+            for b in seg.as_bytes() {
+                if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+                    out.push(*b as char);
+                } else {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+async fn download_server_file_with_retry<F>(
     client: &reqwest::Client,
     base_url: &str,
     token: &str,
     pack_id: &str,
     rel_path: &str,
     dest: &Path,
+    expected_size: u64,
     done_bytes: Arc<std::sync::atomic::AtomicI64>,
-) -> Result<()> {
-    if let Some(parent) = dest.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
+    on_progress: F,
+) -> Result<()>
+where
+    F: Fn(),
+{
+    use tokio::io::AsyncWriteExt;
+
+    let encoded_rel = encode_rel_path_for_url(rel_path);
     let url = format!(
         "{}/api/modpacks/{}/files/{}",
         base_url.trim_end_matches('/'),
         pack_id,
-        rel_path
+        encoded_rel
     );
     let tmp_path = PathBuf::from(format!("{}.part", path_str(dest)));
     let backoffs = [0u64, 300, 800, 1500];
@@ -273,7 +296,28 @@ async fn download_server_file_with_retry(
             });
         }
 
-        let mut file = fs::File::create(&tmp_path)?;
+        if expected_size > 0 && expected_size <= 512 * 1024 {
+            match resp.bytes().await {
+                Ok(bytes) => {
+                    tokio::fs::write(dest, &bytes).await?;
+                    done_bytes.fetch_add(bytes.len() as i64, Ordering::Relaxed);
+                    on_progress();
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::warn!("download_server_file small {rel_path} attempt {}: {e}", attempt + 1);
+                    last_err = Some(Error::Api {
+                        message: format!(
+                            "Сбой при скачивании {rel_path} с {base_url}. Проверьте соединение."
+                        ),
+                        status_code: 502,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
         let mut attempt_bytes: i64 = 0;
         let mut stream_err: Option<Error> = None;
         loop {
@@ -282,10 +326,11 @@ async fn download_server_file_with_retry(
                     if chunk.is_empty() {
                         break;
                     }
-                    file.write_all(&chunk)?;
+                    file.write_all(&chunk).await?;
                     let n = chunk.len() as i64;
                     attempt_bytes += n;
-                    done_bytes.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                    done_bytes.fetch_add(n, Ordering::Relaxed);
+                    on_progress();
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -300,16 +345,17 @@ async fn download_server_file_with_retry(
                 }
             }
         }
+        file.flush().await?;
         drop(file);
         if let Some(err) = stream_err {
-            let _ = fs::remove_file(&tmp_path);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
             if attempt_bytes > 0 {
-                done_bytes.fetch_sub(attempt_bytes, std::sync::atomic::Ordering::Relaxed);
+                done_bytes.fetch_sub(attempt_bytes, Ordering::Relaxed);
             }
             last_err = Some(err);
             continue;
         }
-        fs::rename(&tmp_path, dest)?;
+        tokio::fs::rename(&tmp_path, dest).await?;
         return Ok(());
     }
 
@@ -540,20 +586,74 @@ pub async fn sync_modpack(
         .sum::<i64>()
         .max(1);
     let done_bytes = Arc::new(std::sync::atomic::AtomicI64::new(0));
-    let server_done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done_files = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let last_report_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let started_at = std::time::Instant::now();
+
+    let emit_dl_progress = {
+        let progress = progress.clone();
+        let done_bytes = done_bytes.clone();
+        let done_files = done_files.clone();
+        let last_report_ms = last_report_ms.clone();
+        let total_files = total_count.max(1);
+        Arc::new(move |force: bool| {
+            let now_ms = started_at.elapsed().as_millis() as u64;
+            if !force {
+                let prev = last_report_ms.load(Ordering::Relaxed);
+                if now_ms.saturating_sub(prev) < 100 {
+                    return;
+                }
+                if last_report_ms
+                    .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                last_report_ms.store(now_ms, Ordering::Relaxed);
+            }
+            let files_done = done_files.load(Ordering::Relaxed).min(total_files);
+            let bytes_done = done_bytes.load(Ordering::Relaxed).max(0).min(total_bytes);
+            let file_ratio = files_done as f64 / total_files as f64;
+            let byte_ratio = bytes_done as f64 / total_bytes as f64;
+            let pct = (15.0 + (file_ratio * 0.35 + byte_ratio * 0.65) * 40.0)
+                .round()
+                .clamp(15.0, 55.0) as u64;
+            report(
+                &progress,
+                &format!("Загрузка файлов сборки ({files_done} / {total_count})..."),
+                pct,
+            );
+        })
+    };
+
+    if !server_todo.is_empty() || !ext_todo.is_empty() {
+        let mut dirs: std::collections::HashSet<PathBuf> = Default::default();
+        for (dest, _, _) in server_todo.iter().chain(ext_todo.iter()) {
+            if let Some(parent) = dest.parent() {
+                dirs.insert(parent.to_path_buf());
+            }
+        }
+        for dir in dirs {
+            let _ = fs::create_dir_all(dir);
+        }
+    }
+
     if !server_todo.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(6));
+        let sem = Arc::new(tokio::sync::Semaphore::new(40));
         let mut handles = Vec::with_capacity(server_todo.len());
         let base_url = api.base_url().to_string();
         let token = api.token().to_string();
         let dl_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(300))
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(48)
+            .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
-        for (dest, _entry, rel) in server_todo {
+        for (dest, entry, rel) in server_todo {
+            let expected_size = entry.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
             let permit = sem
                 .clone()
                 .acquire_owned()
@@ -564,16 +664,11 @@ pub async fn sync_modpack(
             let token = token.clone();
             let pack_id = pack_id.to_string();
             let d = done_bytes.clone();
-            let sd = server_done.clone();
-            let prog = progress.clone();
+            let df = done_files.clone();
+            let emit = emit_dl_progress.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                sd.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let pct = (15
-                    + d.load(std::sync::atomic::Ordering::Relaxed) * 40 / total_bytes)
-                    .clamp(15, 55) as u64;
-                // Имена файлов в индикаторе не показываем — только этап и процент.
-                report(&prog, "Загрузка файлов сборки...", pct);
+                let emit_chunk = emit.clone();
                 download_server_file_with_retry(
                     &client,
                     &base_url,
@@ -581,9 +676,14 @@ pub async fn sync_modpack(
                     &pack_id,
                     &rel,
                     &dest,
+                    expected_size,
                     d,
+                    move || emit_chunk(false),
                 )
-                .await
+                .await?;
+                df.fetch_add(1, Ordering::Relaxed);
+                emit(false);
+                Ok::<(), Error>(())
             }));
         }
         for h in handles {
@@ -610,17 +710,13 @@ pub async fn sync_modpack(
                 .map_err(|e| Error::msg(format!("semaphore: {e}")))?;
             let client = client.clone();
             let d = done_bytes.clone();
-            let prog = progress.clone();
+            let df = done_files.clone();
+            let emit = emit_dl_progress.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let d_count = d.clone();
                 download_external_entry_async(&client, &entry, &dest, d).await?;
-                if let Some(cb) = &prog {
-                    let pct = (15
-                        + d_count.load(std::sync::atomic::Ordering::Relaxed) * 40 / total_bytes)
-                        .clamp(15, 55) as u64;
-                    cb("Загрузка файлов сборки...", pct);
-                }
+                df.fetch_add(1, Ordering::Relaxed);
+                emit(false);
                 Ok(())
             }));
         }
@@ -635,6 +731,9 @@ pub async fn sync_modpack(
                 download_errors.join("; ")
             )));
         }
+    }
+    if total_count > 0 {
+        emit_dl_progress(true);
     }
 
     // Маркер управления.

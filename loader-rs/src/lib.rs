@@ -317,6 +317,40 @@ fn build_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> 
         .map_err(|e| format!("Ошибка инициализации HTTP-клиента: {e}"))
 }
 
+fn fetch_latest_release_via_web_redirect(
+    client: &reqwest::blocking::Client,
+    api_url: &str,
+) -> Option<ReleaseInfo> {
+    let owner_repo = api_url
+        .strip_prefix("https://api.github.com/repos/")?
+        .strip_suffix("/releases/latest")?
+        .trim_matches('/');
+    if owner_repo.is_empty() {
+        return None;
+    }
+    let web_url = format!("https://github.com/{owner_repo}/releases/latest");
+    let resp = client.head(&web_url).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let path = resp.url().path();
+    let tag_name = path
+        .split_once("/releases/tag/")
+        .map(|(_, tag)| tag.trim_matches('/'))
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let download_url = format!(
+        "https://github.com/{owner_repo}/releases/download/{tag_name}/{PACKAGE_ASSET_NAME}"
+    );
+    Some(ReleaseInfo {
+        tag_name,
+        download_url,
+        size: 0,
+        sha256: None,
+        body: None,
+    })
+}
+
 pub fn fetch_latest_release(
     client: &reqwest::blocking::Client,
     api_url: &str,
@@ -329,6 +363,9 @@ pub fn fetch_latest_release(
 
     let status = resp.status();
     if !status.is_success() {
+        if let Some(rel) = fetch_latest_release_via_web_redirect(client, api_url) {
+            return Ok(rel);
+        }
         return Err(format!("GitHub API вернул HTTP {}", status.as_u16()));
     }
 
